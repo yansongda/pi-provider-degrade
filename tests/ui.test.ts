@@ -54,6 +54,7 @@ test("degradeLine：notify 与转录条目共用同一句，writeFailed 才追�
 	const shared = `⚠ volcengine 额度受限（AccountQuotaExceeded）→ ① workbuddy/deepseek-v4.1-flash · ${UNTIL_TEXT} 恢复`;
 	assert.equal(
 		degradeLine({
+			trigger: DEGRADE_TRIGGER.RETRY,
 			provider: "volcengine",
 			reason: "AccountQuotaExceeded",
 			level: 1,
@@ -65,6 +66,7 @@ test("degradeLine：notify 与转录条目共用同一句，writeFailed 才追�
 	);
 	assert.equal(
 		degradeLine({
+			trigger: DEGRADE_TRIGGER.RETRY,
 			provider: "volcengine",
 			reason: "AccountQuotaExceeded",
 			level: 1,
@@ -76,6 +78,7 @@ test("degradeLine：notify 与转录条目共用同一句，writeFailed 才追�
 		"显式 false 与 notify 逐字一致",
 	);
 	const failed = degradeLine({
+		trigger: DEGRADE_TRIGGER.SETTLE,
 		provider: "volcengine",
 		reason: "quota",
 		level: 1,
@@ -85,7 +88,7 @@ test("degradeLine：notify 与转录条目共用同一句，writeFailed 才追�
 	});
 	assert.equal(failed, `⚠ volcengine 额度受限（quota）→ ① workbuddy/x · ${UNTIL_TEXT} 恢复；状态写入失败，仅本进程生效`);
 
-	// 手动降级（/chain degrade）：不再套用「额度受限（manual）」，换用专用句子
+	// 手动降级（/provider-degrade degrade）：不再套用「额度受限（manual）」，换用专用句子
 	const manual = degradeLine({
 		trigger: DEGRADE_TRIGGER.MANUAL,
 		provider: "volcengine",
@@ -117,10 +120,11 @@ test("footer：档位徽标 + 目标；降级追加恢复方与最早恢复时�
 	);
 });
 
-test("entry 文案：来源前缀统一为 [pi-provider-chain]，恢复与路由异常回到 ⓪", () => {
-	assert.equal(ENTRY_PREFIX, "[pi-provider-chain]");
+test("entry 文案：来源前缀统一为 [pi-provider-degrade]，恢复与路由异常回到 ⓪", () => {
+	assert.equal(ENTRY_PREFIX, "[pi-provider-degrade]");
 	assert.ok(
 		degradeLine({
+			trigger: DEGRADE_TRIGGER.RETRY,
 			provider: "workbuddy",
 			reason: "AccountQuotaExceeded",
 			level: 2,
@@ -131,7 +135,6 @@ test("entry 文案：来源前缀统一为 [pi-provider-chain]，恢复与路由
 	);
 	assert.equal(recoverNotice("volcengine"), "✓ 已恢复到 ⓪ volcengine");
 	assert.equal(entryErrorText("volcengine"), "⚠ 路由异常（已回到 ⓪ volcengine）");
-	assert.equal(entryErrorText(), "⚠ 路由异常（已回到 ⓪）", "旧条目没有 provider 时省略它");
 });
 
 test("entry 文案：无数据 / 错误截断", () => {
@@ -188,13 +191,13 @@ test("describeModel：档位越界时按 clamp 后的实际档位显示徽标", 
 test("commandStatusHeader：含配置与状态文件路径", () => {
 	const lines = commandStatusHeader({
 		selection: "yansongda/deepseek-v4.1-flash",
-		configPath: "/tmp/pf/provider-chain.json",
-		stateFile: "/tmp/pf/provider-chain-state.json",
+		configPath: "/tmp/pf/provider-degrade.json",
+		stateFile: "/tmp/pf/provider-degrade-state.json",
 	});
 	assert.deepEqual(lines, [
 		"当前: yansongda/deepseek-v4.1-flash",
-		"配置: /tmp/pf/provider-chain.json",
-		"状态文件: /tmp/pf/provider-chain-state.json",
+		"配置: /tmp/pf/provider-degrade.json",
+		"状态文件: /tmp/pf/provider-degrade-state.json",
 		"",
 	]);
 	assert.equal(commandStatusHeader({ configPath: "c", stateFile: "s" })[0], "当前: （未选择）");
@@ -206,18 +209,18 @@ test("renderStatusLines：头部 + 活跃/过期状态 + 未知子命令（纯�
 		models: [MODEL],
 		state: { version: 1, degraded: { volcengine: ACTIVE } },
 		now: UNTIL - 3_600_000,
-		configPath: "/tmp/pf/provider-chain.json",
-		stateFile: "/tmp/pf/provider-chain-state.json",
+		configPath: "/tmp/pf/provider-degrade.json",
+		stateFile: "/tmp/pf/provider-degrade-state.json",
 		selection: "yansongda/deepseek-v4.1-flash",
 		unknown: "nope",
 	});
 	assert.deepEqual(active.slice(0, 4), [
 		"当前: yansongda/deepseek-v4.1-flash",
-		"配置: /tmp/pf/provider-chain.json",
-		"状态文件: /tmp/pf/provider-chain-state.json",
+		"配置: /tmp/pf/provider-degrade.json",
+		"状态文件: /tmp/pf/provider-degrade-state.json",
 		"",
 	]);
-	assert.deepEqual(active.slice(4, 6), ["未知子命令: nope（可用: /chain [status | degrade [时长] | reset | reload]）", ""]);
+	assert.deepEqual(active.slice(4, 6), ["未知子命令: nope（可用: /provider-degrade [status | degrade [时长] | reset | reload]）", ""]);
 	assert.equal(active.at(-1), `  原因: AccountQuotaExceeded · ${UNTIL_TEXT} 恢复`);
 
 	const stale = renderStatusLines({
@@ -233,14 +236,13 @@ test("renderStatusLines：头部 + 活跃/过期状态 + 未知子命令（纯�
 
 test("ui 模块只做格式化：输出不含 undefined/NaN", () => {
 	const text = [
-		degradeLine({ provider: "k", reason: "c", level: 2, to: "t", until: UNTIL, writeFailed: false }),
+		degradeLine({ trigger: DEGRADE_TRIGGER.RETRY, provider: "k", reason: "c", level: 2, to: "t", until: UNTIL, writeFailed: false }),
 		degradeLine({ trigger: DEGRADE_TRIGGER.MANUAL, provider: "k", reason: "manual", level: 2, to: "t", until: UNTIL }),
 		footerActive("t"),
 		footerDegraded({ level: 2, target: "t", provider: "k", until: UNTIL }),
 		recoverNotice("p"),
 		entryNoDataText(),
 		entryErrorText("p"),
-		entryErrorText(),
 		entryErrorDetail("x"),
 		deeperLevelKeptLine({ level: 2, to: "t", until: UNTIL }),
 		...describeModel({ virtualProvider: "v", model: MODEL, active: ACTIVE }),

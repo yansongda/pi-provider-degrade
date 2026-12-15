@@ -7,7 +7,7 @@ import { agentDir, defaultConfigPath, defaultStateFile, expandPath, loadConfig }
 import { DEFAULT_DEGRADE_MS, DEFAULT_RESET_PATTERN, MAX_DEGRADE_MS, MIN_DEGRADE_MS } from "../src/constants.ts";
 
 function writeConfig(content: unknown): string {
-	const path = join(mkdtempSync(join(tmpdir(), "pf-config-")), "provider-chain.json");
+	const path = join(mkdtempSync(join(tmpdir(), "pf-config-")), "provider-degrade.json");
 	writeFileSync(path, typeof content === "string" ? content : JSON.stringify(content, null, 2), "utf8");
 	return path;
 }
@@ -29,8 +29,8 @@ test("合法最小配置：默认路径与链路解析", () => {
 	assert.equal(result.ok, true);
 	if (!result.ok) return;
 	assert.equal(result.loaded.virtualProvider, "yansongda");
-	assert.equal(result.loaded.configPath, path, "实际加载的配置路径必须带出，供 /chain status 展示");
-	assert.equal(result.loaded.stateFile, join("/tmp/pf-agent", "provider-chain-state.json"));
+	assert.equal(result.loaded.configPath, path, "实际加载的配置路径必须带出，供 /provider-degrade status 展示");
+	assert.equal(result.loaded.stateFile, join("/tmp/pf-agent", "provider-degrade-state.json"));
 	assert.deepEqual(result.loaded.models[0]?.chain, [
 		{ provider: "volcengine", id: "deepseek-v4.1-flash" },
 		{ provider: "workbuddy", id: "deepseek-v4.1-flash" },
@@ -110,6 +110,45 @@ test("chain[1..] 非法项被静默过滤，剩余链路仍可用", () => {
 	if (!result.ok) return;
 	assert.equal(result.loaded.models[0]?.chain.length, 2);
 	assert.equal(result.loaded.models[0]?.chain[1]?.provider, "workbuddy");
+});
+
+test("chain 指向本扩展注册的虚拟模型：chain[0] 报错、chain[1..] 静默丢弃", () => {
+	const selfPrimary = loadConfig(
+		writeConfig({ virtualProvider: "yansongda", models: [{ id: "a", chain: ["yansongda/a", "volcengine/x"] }] }),
+		"/tmp/pf-agent",
+	);
+	assert.equal(selfPrimary.ok, false);
+	if (!selfPrimary.ok) assert.ok(selfPrimary.error.includes("虚拟模型"), selfPrimary.error);
+
+	const crossPrimary = loadConfig(
+		writeConfig({
+			virtualProvider: "yansongda",
+			models: [
+				{ id: "a", chain: ["volcengine/x", "yansongda/b"] },
+				{ id: "b", chain: ["yansongda/a"] },
+			],
+		}),
+		"/tmp/pf-agent",
+	);
+	assert.equal(crossPrimary.ok, false);
+	if (!crossPrimary.ok) assert.ok(crossPrimary.error.includes("chain[0]"), crossPrimary.error);
+
+	const filtered = loadConfig(
+		writeConfig({
+			virtualProvider: "yansongda",
+			models: [
+				{ id: "a", chain: ["volcengine/x", "yansongda/b", "workbuddy/x"] },
+				{ id: "b", chain: ["openrouter/y"] },
+			],
+		}),
+		"/tmp/pf-agent",
+	);
+	assert.equal(filtered.ok, true);
+	if (!filtered.ok) return;
+	assert.deepEqual(
+		filtered.loaded.models[0]?.chain.map((r) => `${r.provider}/${r.id}`),
+		["volcengine/x", "workbuddy/x"],
+	);
 });
 
 test("可选字段归一化：非法类型被丢弃、thinkingLevels 过滤非法项", () => {
@@ -223,8 +262,8 @@ test("agentDir/defaultConfigPath/defaultStateFile 跟随 PI_CODING_AGENT_DIR", (
 	process.env.PI_CODING_AGENT_DIR = "/tmp/pf-agent-env";
 	try {
 		assert.equal(agentDir(), "/tmp/pf-agent-env");
-		assert.equal(defaultConfigPath(), join("/tmp/pf-agent-env", "provider-chain.json"));
-		assert.equal(defaultStateFile(), join("/tmp/pf-agent-env", "provider-chain-state.json"));
+		assert.equal(defaultConfigPath(), join("/tmp/pf-agent-env", "provider-degrade.json"));
+		assert.equal(defaultStateFile(), join("/tmp/pf-agent-env", "provider-degrade-state.json"));
 	} finally {
 		if (original === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = original;

@@ -8,14 +8,14 @@
 
 给 [Pi](https://pi.dev) 的扩展：为每条配置注册一个**虚拟模型**，把请求路由到 `chain[0]`，命中**额度 / 订阅 / 欠费**类错误时自动沿 `chain[1..]` 降级，状态写入共享状态文件（跨 session / 跨进程 / 跨父子 subagent 生效）。
 
-- 运行环境：Node ≥ 22.18（`engines`），开发用 Bun；ESM + TypeScript strict。
+- 运行环境：Node ≥ 22.19（`engines`，对齐宿主 1.10），开发用 Bun；ESM + TypeScript strict。
 - **零运行时依赖**：`dependencies` 必须保持为空，只用宿主提供的 peer（`@earendil-works/pi-coding-agent`、`@earendil-works/pi-tui`）。
-- 发布物由 `files` 白名单决定（`extensions` / `src` / `examples` / README / CHANGELOG / LICENSE）；`pi.extensions` 只声明 `./extensions/provider-chain.ts`。
+- 发布物由 `files` 白名单决定（`extensions` / `src` / `examples` / README / CHANGELOG / LICENSE）；`pi.extensions` 只声明 `./extensions/provider-degrade.ts`。
 
 ## 仓库结构
 
 ```
-extensions/provider-chain.ts  装配层：注册虚拟模型 / 事件 / 命令 / 条目渲染器；portsFor(ctx) 是唯一接触宿主 IO/UI 的地方
+extensions/provider-degrade.ts  装配层：注册虚拟模型 / 事件 / 命令 / 条目渲染器；portsFor(ctx) 是唯一接触宿主 IO/UI 的地方
 src/constants.ts              叶子模块：机器常量 + MESSAGES 文案模板（不 import 项目内其他模块、不碰 IO）
 src/model-ref.ts              provider/id 解析与格式化（纯函数）
 src/degrade.ts                降级判定（pattern 子串匹配）+ 恢复时间/时长解析与钳制（纯函数）
@@ -24,8 +24,8 @@ src/router.ts                 策略唯一归属地：档位推进 / 路由决�
 src/state.ts                  状态文件读写：tmp+rename 原子写、单调合并、剪枝、版本校验（纯 IO）
 src/config.ts                 配置加载与校验（纯函数 + 只读 IO）
 src/transcript.ts             转录条目契约 + agent_before_settle 兜底路径的两步纯查询
-src/command.ts                /chain 参数解析（action 归一化 + 时长，纯函数）
-src/ui.ts                     用户文案组装（选模板 + 汇总/截断 + `/chain status` 纯粹渲染），字面文案全部来自 constants.ts
+src/command.ts                /provider-degrade 参数解析（action 归一化 + 时长，纯函数）
+src/ui.ts                     用户文案组装（选模板 + 汇总/截断 + `/provider-degrade status` 纯粹渲染），字面文案全部来自 constants.ts
 tests/*.test.ts               node:test 单测；entry.test.ts 是唯一 stub pi 的装配级集成测试
 examples/                     可直接用的配置示例 + 字段速查（字段语义权威处之一）
 docs/architecture.md           当前状态文档：架构、数据流、模块职责、状态文件/宿主/配置契约
@@ -37,7 +37,7 @@ docs/architecture.md           当前状态文档：架构、数据流、模块�
 
 ### 分层铁律
 
-- `extensions/provider-chain.ts` **只做装配**：`registerVirtualModel` / `pi.on(...)` / `registerCommand` / `registerEntryRenderer` + `portsFor(ctx)` 适配。策略、判定、文案组装都不许写进这里。
+- `extensions/provider-degrade.ts` **只做装配**：`registerVirtualModel` / `pi.on(...)` / `registerCommand` / `registerEntryRenderer` + `portsFor(ctx)` 适配。策略、判定、文案组装都不许写进这里。
 - `src/router.ts` 是**策略的唯一归属地**；副作用（状态文件、宿主注册表、UI、转录）一律经 `RouterPorts` 注入，因此必须能脱离 pi 单测。新增副作用请先加端口，不要在 router 内直接引入宿主类型。
 - `src/route-policy.ts` 只回答「该用链路里的哪一个」；「当前档位是多少、何时推进、推进后写状态/提示/刷页脚」属于 `router.ts`。**不要把两者混回一个文件。**
 - 用户可见文案的字面量只在 `src/constants.ts` 的 `MESSAGES`；`src/ui.ts` 只做「选模板 + 组装」（时间先 `formatClock` 再传模板，模板本身零依赖）。新增/修改文案不许在 router 或入口层内联字符串。
@@ -49,25 +49,28 @@ docs/architecture.md           当前状态文档：架构、数据流、模块�
 - 推进不得停在失败模型上：`next = clampLevel(max(当前档位, 失败模型下标 + 1), 链路长度)`；`settle` 兜底只接管「失败者就是当前档位」的情形（因为它要剔除那条失败消息）。
 - 保缓存：`retry` / `continuation` 且失败（或上一响应）就是当前档位时，复用同档位与思考档位，不得无故切模型。
 - 恢复：窗口过期后**第一条主用成功响应**写 `level: 0` 墓碑（`notePrimarySuccess`），让「已恢复」提示只出现一次；并发下单调合并会保留他进程刚写入的更深活跃条目。
-- 派发前必须确认凭证：`ports.resolve` 只返回「存在且有凭证」的物理模型；全部不可用时回落主用对象（`catalog`），把真实错误交回 Pi 报出。
+- 派发前必须确认凭证：`ports.resolve` 只返回「存在、不是虚拟模型（`api !== "pi-virtual"`）且有凭证」的物理模型；全部不可用时回落主用对象（`catalog`），把真实错误交回 Pi 报出。
+- 重载清理：宿主 `/reload` **复用同一个 `ModelRuntime`**，旧虚拟模型注册不会自动失效 → `session_shutdown` 且 `event.reason === "reload"` 时逐个 `pi.unregisterVirtualModel()`（`new` / `resume` / `fork` 会重建 ModelRuntime、`quit` 无需，别对其余 reason 清理）。1.10 起 `ctx.reload()` 在流式/压缩中会抛错，`/provider-degrade reload` 必须先判 `ctx.isIdle()` 并兜住异常。
+- 转录条目折叠提示：用宿主注入的 `options.keyHint?.("app.tools.expand", ...)`，不要 import `keyHint` 常量（会拿到另一份副本看不到用户键绑定）。
 
 ### 状态文件契约（跨进程共享，慎改）
 
 - 结构 `{"version": 1, "degraded": { <provider>: { level, until, reason, at } }}`；键是 `chain[0]` 的 provider（同一 provider 下所有虚拟模型共享档位）。
 - 写入：`tmp + rename` 原子替换；同 key 单调合并（盘上更深的活跃条目保留，绝不回退）；每次写入清理 `until + 24h` 的历史条目。
 - 读取：文件缺失、损坏或 `version` 不是 `1` 一律视为空状态，不抛异常（不做缓存，避免读到陈旧快照）。
-- 兼容性：`/chain status` 与条目渲染必须能渲染**旧条目**（例如降级条目缺 `from` 时回落状态键）。改字段名等于破坏历史会话渲染，属破坏性变更。
+- 条目字段：`RouteEntryData` 的 `from` / `provider` / `trigger` 均为必填，不做缺字段兼容；状态条目要求 `level` / `until` / `reason`（非空）/ `at` 均为合法值，缺任一字段视为非法条目忽略。改字段名或结构属破坏性变更。
 
 ### 宿主契约要点
 
-- `route()` 抛错、或所有档位都无凭证时，宿主以错误响应结束请求；`route()` 内任何异常都必须先尝试回落主用，并在能回落时留一条 `[pi-provider-chain] error` 转录条目，避免真实异常被掩盖。
+- `route()` 抛错、或所有档位都无凭证时，宿主以错误响应结束请求；`route()` 内任何异常都必须先尝试回落主用，并在能回落时留一条 `[pi-provider-degrade] error` 转录条目，避免真实异常被掩盖。
 - `pi.appendEntry` 写入的条目**不进模型上下文**（通知/页脚同理）；不要试图用它影响模型输入。
 - 页脚 `ctx.ui.setStatus` 必须先经 `lastStatus` 去重（否则每轮响应都重绘）；无 UI（`ctx.hasUI === false`）时静默跳过，且 UI 调用失败不得影响路由。
 
 ### 配置契约
 
-- 配置只从 `<agentDir>/provider-chain.json` 读（`agentDir = $PI_CODING_AGENT_DIR || ~/.pi/agent`），不做任何 glob/搜索；状态文件默认 `<agentDir>/provider-chain-state.json`（配置 `stateFile` 的相对路径同样按 `agentDir` 解析，`~` 仍然展开）。
-- `chain[0]` 非法 → 报错并整体禁用（只在 `session_start` 与 `/chain` 提示原因，不接管任何路由）；后续非法项静默忽略。
+- 配置只从 `<agentDir>/provider-degrade.json` 读（`agentDir = $PI_CODING_AGENT_DIR || ~/.pi/agent`），不做任何 glob/搜索；状态文件默认 `<agentDir>/provider-degrade-state.json`（配置 `stateFile` 的相对路径同样按 `agentDir` 解析，`~` 仍然展开）。
+- `chain[0]` 非法 → 报错并整体禁用（只在 `session_start` 与 `/provider-degrade` 提示原因，不接管任何路由）；后续非法项静默忽略。
+- `chain[]` **不得指向本扩展注册的虚拟模型**（宿主契约：`ModelRoute` 必须是物理模型）：`chain[0]` 报错、`chain[1..]` 与其它非法项一样静默忽略。
 - `degradePatterns` 非空列表**完全覆盖**内置默认，留空/全空白回落默认；`resetPattern` 解析不到时间时用 `defaultDegradeMs`，一律钳制到 `[1min, maxDegradeMs]`（`maxDegradeMs` 低于 1min 时按 1min 处理）。
 
 ## 常用命令（与 CI 对齐）
@@ -76,7 +79,7 @@ docs/architecture.md           当前状态文档：架构、数据流、模块�
 bun install        # devDeps / peers
 bun run test       # bun test（跑 tests/ 下全部 node:test 用例）
 bun run typecheck  # tsc --noEmit
-bun run test:node  # node --test "tests/**/*.test.ts"（Node ≥ 22.18 直跑 TS，无测试框架）
+bun run test:node  # node --test "tests/**/*.test.ts"（Node ≥ 22.19 直跑 TS，无测试框架）
 bun run pack       # bun pm pack --dry-run，检查发布物白名单
 ```
 
@@ -101,10 +104,10 @@ CI（`.github/workflows/ci.yml`）：`bun install --frozen-lockfile` → `typech
 
 ## 与 pi-subagents 协作注意
 
-本机默认模型是虚拟模型（`yansongda/*`）。前台子代理**继承父会话扩展注册的 provider，但不继承 `pi.registerVirtualModel()` 注册的虚拟模型**，因此子会话必须加载 `extensions/provider-chain.ts`，否则子代理启动即模型解析失败（报错会说 `It inherits the providers they registered, but not virtual models registered with pi.registerVirtualModel().`）。
+本机默认模型是虚拟模型（`yansongda/*`）。前台子代理**继承父会话扩展注册的 provider，但不继承 `pi.registerVirtualModel()` 注册的虚拟模型**，因此子会话必须加载 `extensions/provider-degrade.ts`，否则子代理启动即模型解析失败（报错会说 `It inherits the providers they registered, but not virtual models registered with pi.registerVirtualModel().`）。
 
-- 写在 settings 里的值按 Pi 的包源解析：`subagents.defaultSubagentOnlyExtensions: ["npm:@yansongda/pi-provider-chain"]` 会在首次子代理启动时自动装到 `<agentDir>/tmp/extensions/npm/<hash>/` 并复用（不用记路径）；也可以写扩展文件路径。
-- **本机现状**：settings 指向本仓库的 `extensions/provider-chain.ts`（本地开发时父子跑同一份工作树）。如果改成 `npm:@yansongda/pi-provider-chain`，子会话加载的是 npm 上的**已发布副本**，开发期会出现父子版本漂移，改完代码需先发版才对子代理生效。
+- 写在 settings 里的值按 Pi 的包源解析：`subagents.defaultSubagentOnlyExtensions: ["npm:@yansongda/pi-provider-degrade"]` 会在首次子代理启动时自动装到 `<agentDir>/tmp/extensions/npm/<hash>/` 并复用（不用记路径）；也可以写扩展文件路径。
+- **本机现状**：settings 指向本仓库的 `extensions/provider-degrade.ts`（本地开发时父子跑同一份工作树）。如果改成 `npm:@yansongda/pi-provider-degrade`，子会话加载的是 npm 上的**已发布副本**，开发期会出现父子版本漂移，改完代码需先发版才对子代理生效。
 - 该键只给子会话**追加**加载，**不关闭** ambient 扩展发现；`subagents.defaultExtensions` 一旦存在就会关闭，别用。
 - 离线时注意：`npm:` 形式首次安装需要联网，`PI_OFFLINE=1` 会**静默跳过**该源（子会话拿不到扩展却报模型解析失败），调试时优先用路径形式。
 - 备选：agent frontmatter 的 `subagentOnlyExtensions:`（追加）或 `extensions:`（**出现即关闭**该子会话的 ambient 扩展发现，包括 `[]`）；`async: true` 的后台子代理默认加载 ambient 扩展，通常无需配置。
@@ -115,7 +118,7 @@ CI（`.github/workflows/ci.yml`）：`bun install --frozen-lockfile` → `typech
 ## 文档与发版
 
 - README 双语必须同步：`README.md`（英文，默认）/ `README.zh-CN.md`（中文），顶部互相链接。**发版不改 README**，README 只按功能变更维护且不带版本号。
-- 配置字段语义的权威处是 README 字段表 + `examples/README.md` 字段速查 + `examples/provider-chain.json` 示例值；改字段、默认值或用户可见文案时三处同步。
+- 配置字段语义的权威处是 README 字段表 + `examples/README.md` 字段速查 + `examples/provider-degrade.json` 示例值；改字段、默认值或用户可见文案时三处同步。
 - 文档分工：用户字段语义只在 README/examples，架构与契约在 `docs/architecture.md`（变化时同步更新）；日期化设计记录已移出工作树，需要时从 git 历史取回。
 - CHANGELOG 与版本号由发版流程统一处理（`.agents/skills/release/SKILL.md`，按真实代码 diff 生成改动清单）；**日常改动不要手改 `package.json` 版本号或 CHANGELOG**。
 - 发布：tag `v<version>` 触发 `.github/workflows/release.yml`，先校验 tag 与 `package.json` 版本一致，再用 OIDC 发布到 npm。PR 合并永远由人工完成。
@@ -125,9 +128,10 @@ CI（`.github/workflows/ci.yml`）：`bun install --frozen-lockfile` → `typech
 改 `src/` 或 `extensions/` 后逐项自查：
 
 1. 策略是否仍留在 `src/router.ts`（入口层没有新增判定 / 文案 / IO）？
-2. 文案是否只走 `MESSAGES` 且保持单一出口（notify 与转录条目同句）？旧会话条目的渲染兼容是否保住？
-3. 状态文件是否仍满足：原子写、单调合并、不回退、与 `version: 1`（版本不符视为空状态）及旧条目字段兼容？
+2. 文案是否只走 `MESSAGES` 且保持单一出口（notify 与转录条目同句）？条目渲染器与 `RouteEntryData` 必填字段是否一致？
+3. 状态文件是否仍满足：原子写、单调合并、不回退、与 `version: 1`（版本不符视为空状态）及条目字段完整校验？
 4. 降级触发条件是否被放宽（429 / 5xx / 网络错误必须仍不干预）？保缓存路径是否被破坏？
 5. `ports.resolve` 是否仍要求凭证？全部不可用时是否仍回落主用、让 Pi 报出真实错误？
 6. 是否同步了 `README.md` / `README.zh-CN.md` / `examples/README.md`（字段、默认值、文案）？
-7. `bun run typecheck` + `bun run test` + `bun run test:node` 是否全绿？
+7. `/provider-degrade reload` 是否先判 `ctx.isIdle()` 并兜住 `ctx.reload()` 异常、且在 `session_shutdown(reason=reload)` 撤销虚拟模型注册？
+8. `bun run typecheck` + `bun run test` + `bun run test:node` 是否全绿？

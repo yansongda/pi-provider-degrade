@@ -98,7 +98,17 @@
     "exceeded the quota",
     "insufficient_quota",
     "out of budget",
-    "billing"
+    "billing",
+    "GoUsageLimitError",
+    "FreeUsageLimitError",
+    "Monthly usage limit reached",
+    "available balance",
+    "subscription_sharing_usage_limit_exceeded",
+    "subscription_sharing_workplace_individual_usage_limit_exceeded",
+    "Monthly Google AI Ultra allowance reached",
+    "is not available on the Google AI Ultra plan",
+    "reached your monthly",
+    "reached today's"
   ],
 
   "resetPattern": "reset at\\s+(\\d{4}-\\d{2}-\\d{2})[ T](\\d{2}:\\d{2}:\\d{2})(?:\\s*([+-]\\d{2}:?\\d{2}))?",

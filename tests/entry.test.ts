@@ -9,7 +9,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
  * 装配层集成测试：stub pi + 临时 AGENT_DIR。
  *
  * 覆盖：虚拟模型注册、无降级时走主用、状态文件里有降级时走备用、
- * retry 命中额度错误时自动推进档位并写状态、配置缺失时的降级路径、/chain 命令注册与执行。
+ * retry 命中额度错误时自动推进档位并写状态、配置缺失时的降级路径、/provider-degrade 命令注册与执行。
  */
 
 interface RouteResult {
@@ -29,6 +29,7 @@ interface CapturedModel {
 interface StubPi {
 	registerEntryRenderer: (type: string, renderer: unknown) => void;
 	registerVirtualModel: (definition: CapturedModel) => void;
+	unregisterVirtualModel: (provider: string, id: string) => void;
 	registerCommand: (name: string, options: Omit<CapturedCommand, "name">) => void;
 	on: (type: string, handler: (event: unknown, ctx: unknown) => unknown) => void;
 	appendEntry: (type: string, data?: unknown) => void;
@@ -55,8 +56,8 @@ const CONFIG = {
 
 function makeAgentDir(options: { config?: unknown; state?: unknown } = {}): string {
 	const dir = mkdtempSync(join(tmpdir(), "pf-entry-"));
-	if (options.config !== undefined) writeFileSync(join(dir, "provider-chain.json"), JSON.stringify(options.config, null, 2), "utf8");
-	if (options.state !== undefined) writeFileSync(join(dir, "provider-chain-state.json"), JSON.stringify(options.state, null, 2), "utf8");
+	if (options.config !== undefined) writeFileSync(join(dir, "provider-degrade.json"), JSON.stringify(options.config, null, 2), "utf8");
+	if (options.state !== undefined) writeFileSync(join(dir, "provider-degrade-state.json"), JSON.stringify(options.state, null, 2), "utf8");
 	return dir;
 }
 
@@ -83,23 +84,32 @@ async function loadExtension(dir: string) {
 		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
 	};
-	const factory = (await import("../extensions/provider-chain.ts")).default;
+	const factory = (await import("../extensions/provider-degrade.ts")).default;
 	const captured: {
 		models: CapturedModel[];
+		unregistered: string[];
+		renderer: unknown;
 		commands: string[];
 		commandOptions: Map<string, CapturedCommand>;
 		handlers: Map<string, (event: unknown, ctx: unknown) => unknown>;
 		entries: unknown[];
 	} = {
 		models: [],
+		unregistered: [],
+		renderer: undefined,
 		commands: [],
 		commandOptions: new Map(),
 		handlers: new Map(),
 		entries: [],
 	};
 	const stub: StubPi = {
-		registerEntryRenderer: () => {},
+		registerEntryRenderer: (_type, renderer) => {
+			captured.renderer = renderer;
+		},
 		registerVirtualModel: (definition) => captured.models.push(definition),
+		unregisterVirtualModel: (provider, id) => {
+			captured.unregistered.push(`${provider}/${id}`);
+		},
 		registerCommand: (name, options) => {
 			captured.commands.push(name);
 			captured.commandOptions.set(name, { name, ...options });
@@ -111,9 +121,10 @@ async function loadExtension(dir: string) {
 	return captured;
 }
 
-function makeCtx() {
+function makeCtx(options: { idle?: boolean; reloadError?: string } = {}) {
 	const notifications: Array<{ message: string; kind: string }> = [];
 	const status: Array<string | undefined> = [];
+	const calls = { reload: 0 };
 	return {
 		ctx: {
 			hasUI: true,
@@ -126,22 +137,28 @@ function makeCtx() {
 				notify: (message: string, kind: string) => notifications.push({ message, kind }),
 				setStatus: (_key: string, text: string | undefined) => status.push(text),
 			},
+			isIdle: () => options.idle ?? true,
+			reload: async () => {
+				calls.reload++;
+				if (options.reloadError) throw new Error(options.reloadError);
+			},
 		},
 		notifications,
 		status,
+		calls,
 	};
 }
 
 function readDegraded(dir: string) {
-	return JSON.parse(readFileSync(join(dir, "provider-chain-state.json"), "utf8")) as {
+	return JSON.parse(readFileSync(join(dir, "provider-degrade-state.json"), "utf8")) as {
 		degraded: Record<string, { level: number; reason: string; until: number }>;
 	};
 }
 
-test("注册虚拟模型与 /chain 命令（provider / id / 思考档位来自配置）", async () => {
+test("注册虚拟模型与 /provider-degrade 命令（provider / id / 思考档位来自配置）", async () => {
 	const captured = await loadExtension(makeAgentDir({ config: CONFIG }));
-	assert.deepEqual(captured.commands, ["chain"]);
-	const command = captured.commandOptions.get("chain");
+	assert.deepEqual(captured.commands, ["provider-degrade"]);
+	const command = captured.commandOptions.get("provider-degrade");
 	assert.ok(command?.description?.includes("degrade"), "description 应含主要子命令 degrade");
 	assert.deepEqual(
 		command?.getArgumentCompletions?.("res")?.map((item) => item.value),
@@ -230,7 +247,7 @@ test("models[].input：声明则透传给注册定义，未声明则不携带该
 test("配置缺失：不注册虚拟模型，session_start 提示未启用", async () => {
 	const captured = await loadExtension(makeAgentDir());
 	assert.equal(captured.models.length, 0);
-	assert.deepEqual(captured.commands, ["chain"]);
+	assert.deepEqual(captured.commands, ["provider-degrade"]);
 	const { ctx, notifications } = makeCtx();
 	captured.handlers.get("session_start")?.({ type: "session_start" }, ctx);
 	assert.equal(notifications.length, 1);
@@ -355,11 +372,11 @@ test("message_end：非主用 provider 的成功响应不触发恢复逻辑", as
 	assert.equal(notifications.length, 0);
 });
 
-test("/chain degrade 与 reset：手动降级写状态，reset 清除并刷新页脚", async () => {
+test("/provider-degrade degrade 与 reset：手动降级写状态，reset 清除并刷新页脚", async () => {
 	const dir = makeAgentDir({ config: CONFIG });
 	const captured = await loadExtension(dir);
 	const { ctx, notifications, status } = makeCtx();
-	const command = captured.commandOptions.get("chain");
+	const command = captured.commandOptions.get("provider-degrade");
 	assert.ok(command);
 
 	await command.handler("degrade 30m", ctx);
@@ -379,7 +396,7 @@ test("/chain degrade 与 reset：手动降级写状态，reset 清除并刷新�
 	assert.equal(status.at(-1), "⓪ volcengine/deepseek-v4.1-flash", "reset 后页脚回到档位 0 的目标");
 });
 
-test("/chain degrade：盘上已有更深档位时，提示实际生效的档位与恢复时间", async () => {
+test("/provider-degrade degrade：盘上已有更深档位时，提示实际生效的档位与恢复时间", async () => {
 	const config = {
 		virtualProvider: "yansongda",
 		models: [
@@ -396,7 +413,7 @@ test("/chain degrade：盘上已有更深档位时，提示实际生效的档位
 	});
 	const captured = await loadExtension(dir);
 	const { ctx, notifications } = makeCtx();
-	const command = captured.commandOptions.get("chain");
+	const command = captured.commandOptions.get("provider-degrade");
 	assert.ok(command);
 
 	await command.handler("degrade 30m", ctx);
@@ -410,10 +427,10 @@ test("/chain degrade：盘上已有更深档位时，提示实际生效的档位
 	assert.equal(state?.until, activeUntil, "不应改写恢复时间");
 });
 
-test("/chain status：未知子命令给出提示，已知 status 输出链路", async () => {
+test("/provider-degrade status：未知子命令给出提示，已知 status 输出链路", async () => {
 	const captured = await loadExtension(makeAgentDir({ config: CONFIG }));
 	const { ctx, notifications } = makeCtx();
-	const command = captured.commandOptions.get("chain");
+	const command = captured.commandOptions.get("provider-degrade");
 	assert.ok(command);
 
 	await command.handler("nope", ctx);
@@ -490,4 +507,84 @@ test("message_end：成功响应后刷新页脚（选中模型降级中 → 目�
 	assert.ok(status.at(-1)?.startsWith("① workbuddy/deepseek-v4.1-flash · "), status.at(-1));
 	assert.ok(status.at(-1)?.includes("volcengine"), status.at(-1));
 	assert.ok(status.at(-1)?.endsWith(" 恢复"), status.at(-1));
+});
+
+
+test("session_shutdown(reason=reload)：撤销本扩展注册的虚拟模型；其它 reason 不撤销", async () => {
+	const captured = await loadExtension(makeAgentDir({ config: CONFIG }));
+	const shutdown = captured.handlers.get("session_shutdown");
+	assert.ok(shutdown, "应注册 session_shutdown 清理");
+	shutdown({ type: "session_shutdown", reason: "new" }, makeCtx().ctx);
+	assert.deepEqual(captured.unregistered, [], "new/resume/fork 会重建 ModelRuntime，不需要清理");
+	shutdown({ type: "session_shutdown", reason: "reload" }, makeCtx().ctx);
+	assert.deepEqual(captured.unregistered, ["yansongda/deepseek-v4.1-flash"]);
+});
+
+test("/provider-degrade reload：非空闲时提示稍后重载且不触发 reload", async () => {
+	const captured = await loadExtension(makeAgentDir({ config: CONFIG }));
+	const command = captured.commandOptions.get("provider-degrade");
+	assert.ok(command);
+
+	const busy = makeCtx({ idle: false });
+	await command.handler("reload", busy.ctx);
+	assert.equal(busy.calls.reload, 0, "忙碌时不应调用宿主 reload");
+	assert.equal(busy.notifications.length, 1);
+	assert.equal(busy.notifications[0]?.kind, "warning");
+	assert.ok(busy.notifications[0]?.message.includes("空闲后"), busy.notifications[0]?.message);
+
+	const idle = makeCtx({ idle: true });
+	await command.handler("reload", idle.ctx);
+	assert.equal(idle.calls.reload, 1);
+	assert.equal(idle.notifications.at(-1)?.message, "重新加载 pi-provider-degrade 扩展与配置…");
+});
+
+test("/provider-degrade reload：宿主拒绝重载时提示失败原因", async () => {
+	const captured = await loadExtension(makeAgentDir({ config: CONFIG }));
+	const command = captured.commandOptions.get("provider-degrade");
+	assert.ok(command);
+
+	const { ctx, notifications, calls } = makeCtx({
+		idle: true,
+		reloadError: "Wait for compaction to finish before reloading.",
+	});
+	await command.handler("reload", ctx);
+	assert.equal(calls.reload, 1);
+	assert.ok(notifications.at(-1)?.message.includes("重新加载失败"));
+	assert.ok(notifications.at(-1)?.message.includes("Wait for compaction"));
+});
+
+test("条目渲染：折叠时用宿主注入的 keyHint 提示展开，旧宿主（无 keyHint）省略", async () => {
+	const captured = await loadExtension(makeAgentDir({ config: CONFIG }));
+	const renderer = captured.renderer as (
+		entry: { data: unknown },
+		options: { expanded: boolean; keyHint?: (binding: string, description: string) => string },
+		theme: { bg: (color: string, text: string) => string; fg: (color: string, text: string) => string },
+	) => { render(width: number): readonly string[] };
+	const theme = { bg: (_color: string, text: string) => text, fg: (_color: string, text: string) => text };
+	const data = {
+		kind: "degrade",
+		provider: "volcengine",
+		from: "volcengine",
+		level: 1,
+		to: "workbuddy/deepseek-v4.1-flash",
+		until: new Date(2026, 9, 28, 23, 59).getTime(),
+		reason: "AccountQuotaExceeded",
+		trigger: "retry",
+		errorMessage: "AccountQuotaExceeded: detail",
+	};
+
+	const collapsed = renderer({ data }, { expanded: false, keyHint: (binding, desc) => `${binding}:${desc}` }, theme)
+		.render(200)
+		.join("\n");
+	assert.ok(collapsed.includes("[pi-provider-degrade]"), collapsed);
+	assert.ok(collapsed.includes("app.tools.expand:展开错误详情"), collapsed);
+
+	const legacy = renderer({ data }, { expanded: false }, theme).render(200).join("\n");
+	assert.equal(legacy.includes("展开错误详情"), false, "旧宿主不传 keyHint 时不渲染提示");
+
+	const expanded = renderer({ data }, { expanded: true, keyHint: (_binding, desc) => desc }, theme)
+		.render(200)
+		.join("\n");
+	assert.ok(expanded.includes("AccountQuotaExceeded: detail"), expanded);
+	assert.equal(expanded.includes("展开错误详情"), false, "已展开不加提示");
 });

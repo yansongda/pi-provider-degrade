@@ -43,6 +43,7 @@ test("RouteEntryData：三种 kind 的判别联合可用", () => {
 		{
 			kind: ENTRY_KIND.DEGRADE,
 			provider: "volcengine",
+			from: "volcengine",
 			level: 1,
 			to: "workbuddy/deepseek-v4.1-flash",
 			until: 1,

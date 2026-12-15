@@ -27,6 +27,23 @@ test("默认 pattern 命中真实额度类错误串", () => {
 	}
 });
 
+test("默认 pattern 覆盖宿主不可重试的额度/订阅限制错误（pi 1.10 清单）", () => {
+	const samples = [
+		'{"type":"error","error":{"code":"GoUsageLimitError"}}',
+		"FreeUsageLimitError: free tier exhausted",
+		"Monthly usage limit reached, please enable available balance usage",
+		"subscription_sharing_usage_limit_exceeded",
+		"subscription_sharing_workplace_individual_usage_limit_exceeded",
+		"Monthly Google AI Ultra allowance reached",
+		"gemini-3-pro is not available on the Google AI Ultra plan",
+		"429 You reached your monthly limit",
+		"429 You reached today's allowance",
+	];
+	for (const sample of samples) {
+		assert.ok(parseDegrade(patterns, sample), `应命中：${sample}`);
+	}
+});
+
 test("默认 pattern 不误伤普通错误串", () => {
 	for (const sample of ["cannot connect to host", "ECONNRESET", "model not found", "rebilling failed"]) {
 		assert.equal(parseDegrade(patterns, sample), undefined, `不应命中：${sample}`);

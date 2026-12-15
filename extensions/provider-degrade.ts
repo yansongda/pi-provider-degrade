@@ -1,7 +1,7 @@
 /**
- * provider-chain — 虚拟模型 + 链路路由 + 配额耗尽自动降级。
+ * provider-degrade — 虚拟模型 + 链路路由 + 配额耗尽自动降级。
  *
- * 读取 `<agentDir>/provider-chain.json`（`agentDir = $PI_CODING_AGENT_DIR || ~/.pi/agent`），为每条
+ * 读取 `<agentDir>/provider-degrade.json`（`agentDir = $PI_CODING_AGENT_DIR || ~/.pi/agent`），为每条
  * `models[]` 注册一个虚拟模型（默认 provider = `yansongda`），把请求路由到 `chain[0]`，命中额度/订阅/欠费类
  * 错误时自动沿 `chain[1..]` 推进：
  * - 只有额度类错误才降级；429 瞬时限流 / 5xx / 网络错误不干预，交回 Pi 自身重试
@@ -19,7 +19,7 @@ import { parseCommandArgs } from "../src/command.ts";
 import { type LoadedModel, loadConfig } from "../src/config.ts";
 import {
 	COMMAND_COMPLETIONS, COMMAND_NAME, DEGRADE_TRIGGER, ENTRY_KIND, ENTRY_PREFIX, ENTRY_TYPE, MESSAGES,
-	NOTIFY_KIND, STATUS_KEY, THEME_COLOR, THINKING_LEVELS, type NotifyKind,
+	NOTIFY_KIND, STATUS_KEY, THEME_COLOR, THINKING_LEVELS, VIRTUAL_MODEL_API, type NotifyKind,
 } from "../src/constants.ts";
 import { refOf, refText, type ModelRef } from "../src/model-ref.ts";
 import { createRouter, type RouterPorts } from "../src/router.ts";
@@ -43,6 +43,9 @@ export default function (pi: ExtensionAPI) {
 		const box = new Box(1, 1, (text) => theme.bg(THEME_COLOR.CUSTOM_MESSAGE_BG, text));
 		// 前缀统一加在渲染层：所有条目（含无数据）同一出口，模板本身不带前缀
 		const prefix = theme.fg(THEME_COLOR.ACCENT, ENTRY_PREFIX);
+		// 折叠时用宿主注入的 keyHint（用户改键绑定也正确）；旧宿主不传该函数则省略提示
+		const expandHint = (): string | undefined =>
+			options.expanded ? undefined : options.keyHint?.("app.tools.expand", MESSAGES.entryExpandHint);
 		if (!data) {
 			box.addChild(new Text(`${prefix} ${theme.fg(THEME_COLOR.DIM, entryNoDataText())}`, 0, 0));
 			return box;
@@ -52,11 +55,13 @@ export default function (pi: ExtensionAPI) {
 		} else if (data.kind === ENTRY_KIND.ERROR) {
 			box.addChild(new Text(`${prefix} ${theme.fg(THEME_COLOR.WARNING, entryErrorText(data.provider))}`, 0, 0));
 			if (options.expanded) box.addChild(new Text(theme.fg(THEME_COLOR.DIM, entryErrorDetail(data.message)), 0, 0));
+			const hint = expandHint();
+			if (hint) box.addChild(new Text(theme.fg(THEME_COLOR.DIM, hint), 0, 0));
 		} else {
-			// 旧条目没有 `from`（受限 provider）→ 回落状态键，历史会话也能渲染；文案与 notify 同一句
+			// 文案与 notify 同一句
 			const line = degradeLine({
 				trigger: data.trigger,
-				provider: data.from ?? data.provider,
+				provider: data.from,
 				reason: data.reason,
 				level: data.level,
 				to: data.to,
@@ -64,6 +69,8 @@ export default function (pi: ExtensionAPI) {
 			});
 			box.addChild(new Text(`${prefix} ${theme.fg(THEME_COLOR.WARNING, line)}`, 0, 0));
 			if (options.expanded) box.addChild(new Text(theme.fg(THEME_COLOR.DIM, entryErrorDetail(data.errorMessage)), 0, 0));
+			const hint = expandHint();
+			if (hint) box.addChild(new Text(theme.fg(THEME_COLOR.DIM, hint), 0, 0));
 		}
 		return box;
 	});
@@ -127,6 +134,8 @@ export default function (pi: ExtensionAPI) {
 			resolve: (ref) => {
 				const model = find(ref);
 				if (!model) return undefined;
+				// 宿主契约：`ModelRoute` 必须指向物理模型；虚拟 provider 的 `hasConfiguredAuth` 也会返回 true，因此先排除
+				if (model.api === VIRTUAL_MODEL_API) return undefined;
 				try {
 					return registry?.hasConfiguredAuth(model) ? model : undefined;
 				} catch {
@@ -175,6 +184,20 @@ export default function (pi: ExtensionAPI) {
 			},
 		});
 	}
+
+	// --- 重载清理：宿主 /reload 复用同一个 ModelRuntime，旧虚拟模型注册不会自动失效 ---
+	// 只有 reload 需要清理（new/resume/fork 会重建 ModelRuntime，quit 无需）；否则配置里删掉/改名的
+	// 虚拟模型会继续留在 /model 并用旧配置路由。
+	pi.on("session_shutdown", (event) => {
+		if (event.reason !== "reload") return;
+		for (const model of models) {
+			try {
+				pi.unregisterVirtualModel(cfg.virtualProvider, model.config.id);
+			} catch {
+				/* 清理失败不影响 reload */
+			}
+		}
+	});
 
 	// --- 兜底路径：不可重试的额度错误（403 订阅过期等），剔除失败消息并续跑一次 ---
 	pi.on("agent_before_settle", (event, ctx) => {
@@ -227,7 +250,7 @@ export default function (pi: ExtensionAPI) {
 		routerFor(ctx).refreshStatus();
 	});
 
-	// --- /chain 命令 ---
+	// --- /provider-degrade 命令 ---
 	pi.registerCommand(COMMAND_NAME, {
 		description: MESSAGES.commandDescription,
 		getArgumentCompletions: (prefix: string) => {
@@ -244,8 +267,17 @@ export default function (pi: ExtensionAPI) {
 			const parsed = parseCommandArgs(args);
 
 			if (parsed.action === "reload") {
+				// 宿主 1.10 起 `ctx.reload()` 在流式/压缩中会抛错：先判空闲，再兜住压缩等其它情况
+				if (!ctx.isIdle()) {
+					notifyUi(ctx, MESSAGES.reloadBusy, NOTIFY_KIND.WARNING);
+					return;
+				}
 				notifyUi(ctx, MESSAGES.reloading, NOTIFY_KIND.INFO);
-				await ctx.reload();
+				try {
+					await ctx.reload();
+				} catch (err) {
+					notifyUi(ctx, MESSAGES.reloadFailed(err instanceof Error ? err.message : String(err)), NOTIFY_KIND.WARNING);
+				}
 				return;
 			}
 

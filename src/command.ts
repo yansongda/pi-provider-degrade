@@ -1,5 +1,5 @@
 /**
- * `/chain` 命令参数解析（纯函数模块，无 IO、无 pi 依赖）。
+ * `/provider-degrade` 命令参数解析（纯函数模块，无 IO、无 pi 依赖）。
  *
  * - action 归一化：`degrade` → degrade，`reset` / `primary` / `clear` → reset
  * - 空参数或未识别的首个子命令 → status（未识别时带原文，供命令层追加提示）

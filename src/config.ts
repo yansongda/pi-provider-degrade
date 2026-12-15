@@ -1,8 +1,8 @@
 /**
  * 配置加载与校验（纯函数 + 只读 IO，无 pi 依赖）。
  *
- * 配置文件默认 `<agentDir>/provider-chain.json`，状态文件默认
- * `<agentDir>/provider-chain-state.json`，其中
+ * 配置文件默认 `<agentDir>/provider-degrade.json`，状态文件默认
+ * `<agentDir>/provider-degrade-state.json`，其中
  * `agentDir = $PI_CODING_AGENT_DIR || ~/.pi/agent`。
  */
 
@@ -52,7 +52,7 @@ export interface LoadedModel {
 
 export interface LoadedConfig {
 	virtualProvider: string;
-	/** 实际加载的配置文件路径（`/chain status` 直接展示，不在渲染时重新推导） */
+	/** 实际加载的配置文件路径（`/provider-degrade status` 直接展示，不在渲染时重新推导） */
 	configPath: string;
 	stateFile: string;
 	defaultDegradeMs: number;
@@ -170,6 +170,18 @@ export function loadConfig(path: string = defaultConfigPath(), dir: string = age
 			stateKey: primaryRef.provider,
 			chain,
 		});
+	}
+
+	// 宿主契约：虚拟模型不能路由到虚拟模型（`ModelRoute` 必须指向物理模型）。
+	// chain[0] 指向本扩展注册的虚拟模型 → 整条配置报错；chain[1..] 同其它非法项一样静默丢弃。
+	const virtualIds = new Set(models.map((m) => m.config.id));
+	const isVirtualRef = (ref: ModelRef) => ref.provider === virtualProvider && virtualIds.has(ref.id);
+	for (const model of models) {
+		const primary = model.chain[0];
+		if (isVirtualRef(primary)) {
+			return { ok: false, error: `models[] 条目的 chain[0] 不能指向本扩展注册的虚拟模型 ${primary.provider}/${primary.id}` };
+		}
+		model.chain = [primary, ...model.chain.slice(1).filter((ref) => !isVirtualRef(ref))];
 	}
 
 	// degradePatterns 缺省 / 为空 / 全是空白 → 使用内置默认列表；非空列表完全覆盖默认值

@@ -7,7 +7,7 @@ import { PRUNE_AFTER_MS } from "../src/constants.ts";
 import { activeEntryOf, clearEntry, type DegradeEntry, readState, upsertEntry } from "../src/state.ts";
 
 function tempStatePath(): string {
-	return join(mkdtempSync(join(tmpdir(), "pf-state-")), "provider-chain-state.json");
+	return join(mkdtempSync(join(tmpdir(), "pf-state-")), "provider-degrade-state.json");
 }
 
 const NOW = 1_800_000_000_000;
@@ -50,6 +50,20 @@ test("合并：盘上更深的活跃档位不被回退（changed=false）", () =
 	assert.equal(result.entry.level, 2);
 	assert.equal(result.changed, false);
 	assert.equal(readState(path).degraded.volcengine?.level, 2);
+});
+
+test("合并：同档位盘上恢复时间更晚时保留盘上窗口，不被并发写改短", () => {
+	const path = tempStatePath();
+	upsertEntry(path, "volcengine", entry({ level: 1, until: NOW + 3_600_000 }), NOW);
+	const shorter = upsertEntry(path, "volcengine", entry({ level: 1, until: NOW + 600_000, reason: "shorter" }), NOW);
+	assert.equal(shorter.entry.until, NOW + 3_600_000);
+	assert.equal(shorter.changed, false);
+	assert.equal(readState(path).degraded.volcengine?.until, NOW + 3_600_000);
+
+	const longer = upsertEntry(path, "volcengine", entry({ level: 1, until: NOW + 7_200_000, reason: "longer" }), NOW);
+	assert.equal(longer.entry.until, NOW + 7_200_000);
+	assert.equal(longer.changed, true);
+	assert.equal(readState(path).degraded.volcengine?.reason, "longer");
 });
 
 test("合并：盘上条目已过期时允许回退与覆盖", () => {
@@ -128,7 +142,17 @@ test("readState：结构非法的条目被忽略，合法条目保留", () => {
 	const path = tempStatePath();
 	writeFileSync(
 		path,
-		JSON.stringify({ version: 1, degraded: { bad1: { level: "1", until: NOW + 1, reason: "x", at: 0 }, bad2: null, good: entry() } }),
+		JSON.stringify({
+			version: 1,
+			degraded: {
+				bad1: { level: "1", until: NOW + 1, reason: "x", at: 0 },
+				bad2: null,
+				bad3: { level: 1, until: NOW + 1, at: 0 },
+				bad4: { level: 1, until: NOW + 1, reason: "", at: 0 },
+				bad5: { level: 1, until: NOW + 1, reason: "x" },
+				good: entry(),
+			},
+		}),
 		"utf8",
 	);
 	assert.deepEqual(Object.keys(readState(path).degraded), ["good"]);
@@ -145,16 +169,21 @@ test("readState：version 缺失或不是当前版本 → 空状态（不按错�
 	}
 });
 
-test("readState：只认 reason 字段（旧 code 字段被忽略，回落默认 quota）", () => {
+test("readState：缺少 reason / at 或 reason 为空的条目视为非法被忽略（不猜默认值）", () => {
 	const path = tempStatePath();
 	writeFileSync(
 		path,
-		JSON.stringify({ version: 1, degraded: { volcengine: { level: 1, until: NOW + 1, code: "AccountQuotaExceeded", at: 0 } } }),
+		JSON.stringify({
+			version: 1,
+			degraded: {
+				noReason: { level: 1, until: NOW + 1, at: 0 },
+				emptyReason: { level: 1, until: NOW + 1, reason: "", at: 0 },
+				noAt: { level: 1, until: NOW + 1, reason: "AccountQuotaExceeded" },
+			},
+		}),
 		"utf8",
 	);
-	const entry = readState(path).degraded.volcengine;
-	assert.equal(entry?.reason, "quota");
-	assert.equal(entry?.level, 1, "level / until 不受字段名影响");
+	assert.deepEqual(readState(path), { version: 1, degraded: {} });
 });
 
 test("readState：同 mtime/size 的外部改写也能读到（无陈旧缓存）", () => {

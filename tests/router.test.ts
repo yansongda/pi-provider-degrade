@@ -56,7 +56,7 @@ function makeHarness(input: HarnessInput = {}) {
 
 	const cfg: LoadedConfig = {
 		virtualProvider: "yansongda",
-		configPath: "/tmp/pf-agent/provider-chain.json",
+		configPath: "/tmp/pf-agent/provider-degrade.json",
 		stateFile: "/tmp/does-not-matter.json",
 		defaultDegradeMs: 3_600_000,
 		maxDegradeMs: 2_592_000_000,
@@ -492,7 +492,7 @@ test("statusLines：头部 + 各模型 + 未知子命令", () => {
 	const lines = h.router.statusLines({ selection: "yansongda/a", unknown: "nope" });
 	const text = lines.join("\n");
 	assert.ok(text.includes("当前: yansongda/a"), text);
-	assert.ok(text.includes("配置: /tmp/pf-agent/provider-chain.json"), text);
+	assert.ok(text.includes("配置: /tmp/pf-agent/provider-degrade.json"), text);
 	assert.ok(text.includes("状态文件: "), text);
 	assert.ok(text.includes("未知子命令: nope"), text);
 	assert.ok(text.includes("  状态: ① workbuddy/a"), text);

@@ -96,7 +96,7 @@ export interface Router<M extends PhysicalModel, TLevel extends string> {
 	/** 主用成功：窗口过期则写墓碑并提示；同时用本次快照刷新页脚（不再二次读盘）。 */
 	notePrimarySuccess(provider: string): void;
 	refreshStatus(): void;
-	/** `/chain status` 的完整输出行（头部 + 各模型）。 */
+	/** `/provider-degrade status` 的完整输出行（头部 + 各模型）。 */
 	statusLines(input: { selection?: string; unknown?: string }): string[];
 	/** 手动降级到第 1 档；返回回显行与通知级别（状态已变化时为空串，反馈由降级通知承担）。 */
 	manualDegrade(model: LoadedModel, durationMs?: number): { text: string; kind: NotifyKind };
@@ -146,7 +146,7 @@ export function createRouter<M extends PhysicalModel, TLevel extends string>(
 	/**
 	 * 重算页脚：常驻显示**当前选中模型**的目标物理模型。
 	 * 档位 0 → `⓪ <chain[0]>`；档位 ≥ 1 → `① <chain[level]>` 并追加「恢复方 + 该时间所属 provider」。
-	 * 选中非本扩展管理的模型时清空页脚（其它模型的降级由 `/chain status` 全量展示）。
+	 * 选中非本扩展管理的模型时清空页脚（其它模型的降级由 `/provider-degrade status` 全量展示）。
 	 *
 	 * `state` 可选：调用方刚读写过状态时传入同一快照，避免为页脚再读一次状态文件（仅传本次快照，不做缓存）。
 	 */

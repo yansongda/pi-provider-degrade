@@ -14,8 +14,8 @@ export type RouteEntryData =
 			kind: typeof ENTRY_KIND.DEGRADE;
 			/** 状态键 = 链路主用 provider */
 			provider: string;
-			/** 受限的 provider（触发本次降级的失败模型所属 provider）；旧条目缺省时渲染回落 `provider` */
-			from?: string;
+			/** 受限的 provider（触发本次降级的失败模型所属 provider） */
+			from: string;
 			level: number;
 			/** 降级到的物理模型 `provider/id` */
 			to: string;
@@ -27,7 +27,7 @@ export type RouteEntryData =
 			errorMessage: string;
 	  }
 	| { kind: typeof ENTRY_KIND.RECOVER; provider: string }
-	| { kind: typeof ENTRY_KIND.ERROR; provider?: string; message: string };
+	| { kind: typeof ENTRY_KIND.ERROR; provider: string; message: string };
 
 /** 已确认「以错误结束」的 assistant 字段（调用方按结构化类型使用，不依赖 pi 的消息联合类型）。 */
 export type FailingAssistant<T> = T & { stopReason: string; errorMessage: string };

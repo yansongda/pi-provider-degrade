@@ -1,5 +1,5 @@
 {
-  "name": "@yansongda/pi-provider-chain",
+  "name": "@yansongda/pi-provider-degrade",
   "version": "0.3.1",
   "description": "Pi 扩展：虚拟模型 + 链路（chain）路由 + 额度耗尽自动降级（quota / subscription / overdue 类错误自动切到后备链路）",
   "type": "module",
@@ -7,11 +7,11 @@
   "author": "yansongda",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/yansongda/pi-provider-chain.git"
+    "url": "git+https://github.com/yansongda/pi-provider-degrade.git"
   },
-  "homepage": "https://github.com/yansongda/pi-provider-chain#readme",
+  "homepage": "https://github.com/yansongda/pi-provider-degrade#readme",
   "bugs": {
-    "url": "https://github.com/yansongda/pi-provider-chain/issues"
+    "url": "https://github.com/yansongda/pi-provider-degrade/issues"
   },
   "keywords": [
     "pi-package",
@@ -19,13 +19,13 @@
     "pi-coding-agent",
     "pi-extension",
     "virtual-model",
-    "provider-chain",
+    "provider-degrade",
     "model-chain",
     "quota",
     "router"
   ],
   "engines": {
-    "node": ">=22.18.0"
+    "node": ">=22.19.0"
   },
   "files": [
     "extensions",
@@ -40,7 +40,7 @@
   },
   "pi": {
     "extensions": [
-      "./extensions/provider-chain.ts"
+      "./extensions/provider-degrade.ts"
     ]
   },
   "peerDependencies": {
@@ -56,8 +56,8 @@
     }
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "^1.2.0",
-    "@earendil-works/pi-tui": "^1.2.0",
+    "@earendil-works/pi-coding-agent": "^1.10.0",
+    "@earendil-works/pi-tui": "^1.10.0",
     "@types/node": "^24.0.0",
     "typescript": "^7.0.0"
   },

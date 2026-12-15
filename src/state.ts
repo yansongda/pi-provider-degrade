@@ -3,14 +3,14 @@
  *
  * - 读取即解析；文件缺失/损坏/**`version` 不符**一律视为空状态，不抛异常（文件仅数百字节，不做缓存，避免读到陈旧快照）
  * - 写入为 `tmp + rename` 原子替换
- * - 合并语义：同一 key 若盘上条目仍活跃且档位更深，保留盘上条目（单调前进）
- *   —— 避免父进程与子 agent 并发写时把已推进的档位回退
+ * - 合并语义：同一 key 若盘上条目仍活跃且「档位更深」或「档位相同但恢复时间更晚」，保留盘上条目
+ *   （单调前进）—— 避免父进程与子 agent 并发写时把已推进的档位回退，或把同一档位的窗口改短
  * - 每次写入清理 `until + PRUNE_AFTER_MS < now` 的历史条目
  */
 
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { DEGRADE_REASON, PRUNE_AFTER_MS, STATE_TMP_SUFFIX, STATE_VERSION } from "./constants.ts";
+import { PRUNE_AFTER_MS, STATE_TMP_SUFFIX, STATE_VERSION } from "./constants.ts";
 
 export interface DegradeEntry {
 	/** 生效档位：0 = 主用，1..n = `chain[1..]` 下标 */
@@ -41,18 +41,15 @@ function normalizeEntry(value: unknown): DegradeEntry | undefined {
 	const v = value as { level?: unknown; until?: unknown; reason?: unknown; at?: unknown };
 	if (typeof v.level !== "number" || !Number.isFinite(v.level)) return undefined;
 	if (typeof v.until !== "number" || !Number.isFinite(v.until)) return undefined;
-	return {
-		level: Math.trunc(v.level),
-		until: v.until,
-		reason: typeof v.reason === "string" ? v.reason : DEGRADE_REASON.QUOTA,
-		at: typeof v.at === "number" && Number.isFinite(v.at) ? v.at : Date.now(),
-	};
+	if (typeof v.reason !== "string" || !v.reason) return undefined;
+	if (typeof v.at !== "number" || !Number.isFinite(v.at)) return undefined;
+	return { level: Math.trunc(v.level), until: v.until, reason: v.reason, at: v.at };
 }
 
 export function readState(path: string): StateFile {
 	try {
 		const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<StateFile> | null;
-		// 只认当前结构：缺失 version（早期/外部手写）或未来版本都当作空状态，避免按错误的语义读写
+		// 只认当前结构：缺失 version 或未来版本都当作空状态，避免按错误的语义读写
 		if (!parsed || typeof parsed !== "object" || parsed.version !== STATE_VERSION) return emptyState();
 		const raw = parsed && typeof parsed.degraded === "object" && parsed.degraded ? (parsed.degraded as Record<string, unknown>) : {};
 		const degraded: Record<string, DegradeEntry> = {};
@@ -126,7 +123,12 @@ export function upsertEntry(
 ): { entry: DegradeEntry; changed: boolean; writeError?: string } {
 	const current = readState(path); // 写盘前紧邻读取，缩小并发丢更新的窗口
 	const previous = current.degraded[provider];
-	const merged = previous && previous.until > now && previous.level > entry.level ? previous : entry;
+	// 盘上条目仍活跃时：更深档位优先；同档位取更晚的恢复时间（窗口不被并发写改短）
+	const keepPrevious =
+		!!previous &&
+		previous.until > now &&
+		(previous.level > entry.level || (previous.level === entry.level && previous.until > entry.until));
+	const merged = keepPrevious ? previous : entry;
 	const changed = !sameEntry(previous, merged);
 	const written = writeState(path, prune({ ...current, degraded: { ...current.degraded, [provider]: merged } }, now));
 	if (!written.ok) return { entry: merged, changed, writeError: written.error };

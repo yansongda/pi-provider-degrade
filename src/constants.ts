@@ -11,21 +11,21 @@
 // ---------------------------------------------------------------------------
 
 /** 扩展名：同时作为状态键、转录条目类型与文件名前缀（有意共用同一命名空间）。 */
-export const EXTENSION_NAME = "provider-chain";
+export const EXTENSION_NAME = "provider-degrade";
 /** 页脚常驻状态的键（`ctx.ui.setStatus` 的第一个参数）。 */
 export const STATUS_KEY = EXTENSION_NAME;
 /** 转录条目类型（`pi.appendEntry` / `registerEntryRenderer` 的 customType）。 */
 export const ENTRY_TYPE = EXTENSION_NAME;
-export const COMMAND_NAME = "chain";
+export const COMMAND_NAME = "provider-degrade";
 export const COMMAND_USAGE = `/${COMMAND_NAME} [status | degrade [时长] | reset | reload]`;
 /** 用户文案里的来源前缀（包名；转录条目与「未启用」提示共用）。 */
-export const CHAIN_PREFIX = "[pi-provider-chain]";
+export const CHAIN_PREFIX = "[pi-provider-degrade]";
 /** 转录内可见条目的前缀（与来源前缀同字，便于对照）。 */
 export const ENTRY_PREFIX = CHAIN_PREFIX;
 
 /**
  * 档位徽标：0–9 用圈码，≥10 直接数字（链长建议 ≤5，这里只做防御）。
- * 页脚、`/chain status`、降级/恢复文案一律用它表达「链路档位」，不再出现 `level=N`。
+ * 页脚、`/provider-degrade status`、降级/恢复文案一律用它表达「链路档位」，不再出现 `level=N`。
  */
 export const LEVEL_BADGES = ["⓪", "①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨"] as const;
 /** 档位 0（链路第一个 provider）的徽标。 */
@@ -51,7 +51,6 @@ export const STATE_VERSION = 1;
 
 /** 降级原因（`DegradeEntry.reason`）：命中 pattern 时写 pattern 原文；以下为内部原因。 */
 export const DEGRADE_REASON = {
-	QUOTA: "quota",
 	RECOVERED: "recovered",
 	MANUAL: "manual",
 } as const;
@@ -81,12 +80,21 @@ export const THEME_COLOR = {
 
 /** 虚拟模型可声明的输入类型（宿主契约：缺省为 text + image）。 */
 export const MODEL_INPUT_KINDS = ["text", "image"] as const;
+/** 宿主虚拟模型目录条目的 api 标记（`ModelRoute` 不能指向虚拟模型，resolve 时据此过滤）。 */
+export const VIRTUAL_MODEL_API: string = "pi-virtual";
 export type ModelInputKind = (typeof MODEL_INPUT_KINDS)[number];
 
 // ---------------------------------------------------------------------------
 // 默认值
 // ---------------------------------------------------------------------------
 
+/**
+ * 内置额度类错误关键词（子串、忽略大小写）。
+ *
+ * 后 10 项对齐宿主 pi-ai 的 `NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN`：这些错误宿主判为
+ * 「不可重试的额度/订阅限制」，只会走 `agent_before_settle` 兜底，因此必须在这里命中才会降级
+ *（宿主用正则表达式的几处，这里只取等价的字面子串；Zhipu 的 `"code": 1308` 因空白变体多，子串匹配覆盖不全）。
+ */
 export const DEFAULT_DEGRADE_PATTERNS: readonly string[] = [
 	"AccountQuotaExceeded",
 	"QuotaExceeded",
@@ -102,6 +110,17 @@ export const DEFAULT_DEGRADE_PATTERNS: readonly string[] = [
 	"insufficient_quota",
 	"out of budget",
 	"billing",
+	// --- 对齐宿主 pi-ai 的不可重试额度错误清单（1.10） ---
+	"GoUsageLimitError",
+	"FreeUsageLimitError",
+	"Monthly usage limit reached",
+	"available balance",
+	"subscription_sharing_usage_limit_exceeded",
+	"subscription_sharing_workplace_individual_usage_limit_exceeded",
+	"Monthly Google AI Ultra allowance reached",
+	"is not available on the Google AI Ultra plan",
+	"reached your monthly",
+	"reached today's",
 ];
 
 export const DEFAULT_RESET_PATTERN =
@@ -122,8 +141,8 @@ export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhig
 export const MAX_ERROR_STORE_CHARS = 2000;
 /** 转录条目展开时展示的错误原文上限。 */
 export const MAX_ERROR_DISPLAY_CHARS = 600;
-/** 手动 `/chain degrade` 写入转录条目的错误原文占位。 */
-export const MANUAL_DEGRADE_NOTE = "手动 /chain degrade";
+/** 手动 `/provider-degrade degrade` 写入转录条目的错误原文占位。 */
+export const MANUAL_DEGRADE_NOTE = "手动 /provider-degrade degrade";
 
 // ---------------------------------------------------------------------------
 // 用户文案模板（一句话 = 一个模板）
@@ -143,14 +162,13 @@ export const MESSAGES = {
 	/** 降级文案：notify 与转录条目共用同一句（`writeFailed` 仅 notify 传，追加「仅本进程生效」说明）。 */
 	quotaLimited: (p: { provider: string; reason: string; badge: string; to: string; untilText: string; writeFailed?: boolean }) =>
 		`⚠ ${p.provider} 额度受限（${p.reason}）→ ${p.badge} ${p.to} · ${p.untilText} 恢复${p.writeFailed ? WRITE_FAILED_SUFFIX : ""}`,
-	/** 手动降级文案（`/chain degrade`）：同样被 notify 与转录条目共用；没有「受限原因」可述，故不套用上面那句。 */
+	/** 手动降级文案（`/provider-degrade degrade`）：同样被 notify 与转录条目共用；没有「受限原因」可述，故不套用上面那句。 */
 	manualDegradeNotice: (p: { provider: string; badge: string; to: string; untilText: string; writeFailed?: boolean }) =>
 		`⚠ 手动降级 ${p.provider} → ${p.badge} ${p.to} · ${p.untilText} 恢复${p.writeFailed ? WRITE_FAILED_SUFFIX : ""}`,
 	/** 恢复文案：notify 与转录条目共用同一句（`⓪` 后的 provider 是恢复方）。 */
 	recovered: (provider: string) => `✓ 已恢复到 ${PRIMARY_BADGE} ${provider}`,
-	/** 路由异常（已回到档位 0）的转录条目文案；旧条目可能没有 provider，此时省略它。 */
-	routeError: (provider?: string) =>
-		provider ? `⚠ 路由异常（已回到 ${PRIMARY_BADGE} ${provider}）` : `⚠ 路由异常（已回到 ${PRIMARY_BADGE}）`,
+	/** 路由异常（已回到档位 0）的转录条目文案。 */
+	routeError: (provider: string) => `⚠ 路由异常（已回到 ${PRIMARY_BADGE} ${provider}）`,
 	/** 全链路不可用且主用也无法回落时的抛错文案。 */
 	unavailable: (primaryRef: string) => `${CHAIN_PREFIX} ${primaryRef} 与全部后备链路均不可用`,
 
@@ -168,7 +186,7 @@ export const MESSAGES = {
 	footerDegraded: (p: { badge: string; target: string; provider: string; untilText: string }) =>
 		`${p.badge} ${p.target} · ${p.provider} ${p.untilText} 恢复`,
 
-	// --- /chain status ---
+	// --- /provider-degrade status ---
 	headerCurrent: (ref: string) => `当前: ${ref}`,
 	headerConfig: (path: string) => `配置: ${path}`,
 	headerStateFile: (path: string) => `状态文件: ${path}`,
@@ -183,11 +201,16 @@ export const MESSAGES = {
 	/** 窗口已过期（尚未被下一条主用成功响应确认）：回到档位 0 的目标用 provider 标识。 */
 	stateExpired: (primary: string) => `已过期（下一请求回到 ${PRIMARY_BADGE} ${primary}）`,
 
-	// --- /chain degrade | reset ---
-	reloading: "重新加载 pi-provider-chain 扩展与配置…",
+	// --- /provider-degrade degrade | reset | reload ---
+	reloading: "重新加载 pi-provider-degrade 扩展与配置…",
+	/** 宿主 1.10 起 `ctx.reload()` 在流式/压缩中会抛错：命令层先判空闲，非空闲直接提示。 */
+	reloadBusy: "⚠ 正在回答或压缩中，请空闲后再 /provider-degrade reload",
+	reloadFailed: (reason: string) => `⚠ 重新加载失败: ${reason}`,
+	/** 转录条目折叠时的展开提示（与宿主注入的 `keyHint()` 拼用）。 */
+	entryExpandHint: "展开错误详情",
 	noVirtualModel: "⚠ 配置中没有可用的虚拟模型",
 	noSpareChain: (model: string) => `⚠ ${model} 未配置后备链路，无法切换`,
-	/** `/chain degrade`：状态未变化（盘上已有更深档位）时的回显；状态已变化时回显为空（反馈由降级通知承担）。 */
+	/** `/provider-degrade degrade`：状态未变化（盘上已有更深档位）时的回显；状态已变化时回显为空（反馈由降级通知承担）。 */
 	deeperLevelKept: (p: { badge: string; to: string; untilText: string }) =>
 		`⚠ 已有更深降级，保持 ${p.badge} ${p.to} · ${p.untilText} 恢复`,
 	cleared: (provider: string) => `✓ 已清除 ${provider} 的降级状态，下一请求回到 ${PRIMARY_BADGE} ${provider}`,
@@ -196,7 +219,7 @@ export const MESSAGES = {
 	unknownSubcommand: (unknown: string) => `未知子命令: ${unknown}（可用: ${COMMAND_USAGE}）`,
 } as const;
 
-/** `/chain` 子命令补全项（value / label / description 均为用户可见文案）。 */
+/** `/provider-degrade` 子命令补全项（value / label / description 均为用户可见文案）。 */
 export const COMMAND_COMPLETIONS = [
 	{ value: "status", label: "status", description: "显示当前选中模型、链路与降级状态" },
 	{ value: "degrade 30m", label: "degrade [时长]", description: "手动降级到 ①（第一后备）（30m / 2h / 1d）" },

@@ -107,7 +107,7 @@ export function clampDegradeMs(ms: number, maxDegradeMs: number): number {
  * 时间格式化：统一 `YYYY-MM-DD HH:mm`（本地时区，24 小时制）。
  *
  * 不依赖 locale（`toLocaleString()` 在不同环境长度不同），也不区分 full/short ——
- * 页脚、notify、转录条目、`/chain status` 共用同一种时间写法。
+ * 页脚、notify、转录条目、`/provider-degrade status` 共用同一种时间写法。
  */
 export function formatClock(ts: number): string {
 	const d = new Date(ts);
