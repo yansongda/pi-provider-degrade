@@ -588,3 +588,32 @@ test("条目渲染：折叠时用宿主注入的 keyHint 提示展开，旧宿�
 	assert.ok(expanded.includes("AccountQuotaExceeded: detail"), expanded);
 	assert.equal(expanded.includes("展开错误详情"), false, "已展开不加提示");
 });
+
+test("条目渲染：手动降级没有错误原文，不提示展开也不回显占位文本", async () => {
+	const captured = await loadExtension(makeAgentDir({ config: CONFIG }));
+	const renderer = captured.renderer as (
+		entry: { data: unknown },
+		options: { expanded: boolean; keyHint?: (binding: string, description: string) => string },
+		theme: { bg: (color: string, text: string) => string; fg: (color: string, text: string) => string },
+	) => { render(width: number): readonly string[] };
+	const theme = { bg: (_color: string, text: string) => text, fg: (_color: string, text: string) => text };
+	const keyHint = (binding: string, desc: string) => `${binding}:${desc}`;
+	const data = {
+		kind: "degrade",
+		provider: "volcengine",
+		from: "volcengine",
+		level: 1,
+		to: "workbuddy/deepseek-v4.1-flash",
+		until: new Date(2026, 9, 28, 23, 59).getTime(),
+		reason: "manual",
+		trigger: "manual",
+		errorMessage: "手动 /provider-degrade degrade",
+	};
+
+	const collapsed = renderer({ data }, { expanded: false, keyHint }, theme).render(200).join("\n");
+	assert.ok(collapsed.includes("手动降级 volcengine"), collapsed);
+	assert.equal(collapsed.includes("展开错误详情"), false, "手动降级不提示展开");
+
+	const expanded = renderer({ data }, { expanded: true, keyHint }, theme).render(200).join("\n");
+	assert.equal(expanded.includes("手动 /provider-degrade degrade"), false, "展开也不回显占位文本");
+});

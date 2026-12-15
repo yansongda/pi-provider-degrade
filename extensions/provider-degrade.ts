@@ -68,8 +68,11 @@ export default function (pi: ExtensionAPI) {
 				until: data.until,
 			});
 			box.addChild(new Text(`${prefix} ${theme.fg(THEME_COLOR.WARNING, line)}`, 0, 0));
-			if (options.expanded) box.addChild(new Text(theme.fg(THEME_COLOR.DIM, entryErrorDetail(data.errorMessage)), 0, 0));
-			const hint = expandHint();
+			// 手动降级没有错误原文（`errorMessage` 只是占位符 `MANUAL_DEGRADE_NOTE`）：不提示展开，展开也不回显占位文本
+			const hasErrorDetail = data.trigger !== DEGRADE_TRIGGER.MANUAL;
+			if (options.expanded && hasErrorDetail)
+				box.addChild(new Text(theme.fg(THEME_COLOR.DIM, entryErrorDetail(data.errorMessage)), 0, 0));
+			const hint = hasErrorDetail ? expandHint() : undefined;
 			if (hint) box.addChild(new Text(theme.fg(THEME_COLOR.DIM, hint), 0, 0));
 		}
 		return box;
