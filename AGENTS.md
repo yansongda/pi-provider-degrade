@@ -24,8 +24,8 @@ src/router.ts                 策略唯一归属地：档位推进 / 路由决�
 src/state.ts                  状态文件读写：tmp+rename 原子写、单调合并、剪枝、版本校验（纯 IO）
 src/config.ts                 配置加载与校验（纯函数 + 只读 IO）
 src/transcript.ts             转录条目契约 + agent_before_settle 兜底路径的两步纯查询
-src/command.ts                /provider-degrade 参数解析（action 归一化 + 时长，纯函数）
-src/ui.ts                     用户文案组装（选模板 + 汇总/截断 + `/provider-degrade status` 纯粹渲染），字面文案全部来自 constants.ts
+src/command.ts                /provider-degrade 参数解析（action 归一化 + 时长）与子命令补全匹配（纯函数）
+src/ui.ts                     用户文案组装（选模板 + 汇总/截断 + `/provider-degrade status` 渲染 + 条目行计划 `entryRenderPlan` 的语义色），字面文案全部来自 constants.ts
 tests/*.test.ts               node:test 单测；entry.test.ts 是唯一 stub pi 的装配级集成测试
 examples/                     可直接用的配置示例 + 字段速查（字段语义权威处之一）
 docs/architecture.md           当前状态文档：架构、数据流、模块职责、状态文件/宿主/配置契约

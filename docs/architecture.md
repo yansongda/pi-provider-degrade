@@ -18,6 +18,8 @@
 
 ```
 extensions/provider-degrade.ts   装配层：唯一 import 宿主 API / pi-tui 的地方
+        │  默认导出只编排：registerEntryRenderer / registerCommand / registerVirtualModels / registerEvents
+        │  createRuntime(pi, cfg) 收拢配置与闭包状态（byId / stateKeys / lastStatus），portsFor 在其中
         │  portsFor(ctx) 把 ctx 适配成 RouterPorts 注入
         ▼
 src/router.ts                  策略层：档位推进 / 路由决策 / 恢复墓碑 / 页脚 / 命令编排（无 pi 依赖）
@@ -27,13 +29,13 @@ src/router.ts                  策略层：档位推进 / 路由决策 / 恢复�
    ├── src/state.ts            纯 IO：状态文件读/写/合并/剪枝 + 版本校验与快照活跃查询
    ├── src/config.ts           纯函数 + 只读 IO：配置加载与校验
    ├── src/transcript.ts       纯函数：转录条目契约 + agent_before_settle 的两步查询
-   └── src/ui.ts               纯函数：用户文案组装（选模板 + 汇总/截断 + `/provider-degrade status` 渲染）
+   └── src/ui.ts               纯函数：用户文案组装（选模板 + 汇总/截断 + `/provider-degrade status` 渲染 + 条目行计划 `entryRenderPlan`）
 
-src/command.ts                 纯函数：`/provider-degrade` 参数解析（action 归一化 + 时长），供装配层使用
+src/command.ts                 纯函数：`/provider-degrade` 参数解析（action 归一化 + 时长）+ 子命令补全（`completeCommandArgs`），供装配层使用
 src/constants.ts               叶子模块：机器常量 + MESSAGES 文案模板（不 import 项目内任何模块、不碰 IO）
 ```
 
-箭头画的是**主要依赖方向**；装配层除 `src/router.ts` 外还直接使用 `src/command.ts`（解析命令参数）、`src/state.ts`（事件钩子读写状态）、`src/transcript.ts`（定位失败消息）与 `src/ui.ts`（条目渲染文案），这些模块本身仍不接触宿主类型。
+箭头画的是**主要依赖方向**；装配层除 `src/router.ts` 外还直接使用 `src/command.ts`（解析命令参数 + 子命令补全）、`src/state.ts`（事件钩子读写状态）、`src/transcript.ts`（定位失败消息）与 `src/ui.ts`（条目行计划 `entryRenderPlan`），这些模块本身仍不接触宿主类型。
 
 依赖规则：
 
@@ -150,7 +152,7 @@ A→E 依次执行，前一步给出可用模型就返回：
 | 转录条目 | `pi.appendEntry(ENTRY_TYPE, data)` + `pi.registerEntryRenderer(ENTRY_TYPE, renderer)` | 条目**不进模型上下文**，只做可见解释 |
 | UI | `ctx.ui.notify(message, kind)` / `ctx.ui.setStatus(key, text)` | 先判 `ctx.hasUI`；页脚经 `lastStatus` 去重（内容未变不重绘）；UI 调用失败不影响路由 |
 | 模型注册表 | `ctx.modelRegistry.find(provider, id)` + 排除虚拟模型（`api === "pi-virtual"`）+ `hasConfiguredAuth(model)` | 全部通过才可派发 |
-| 转录条目渲染 | `pi.registerEntryRenderer(ENTRY_TYPE, (entry, options, theme) => ...)` | 折叠时用 `options.keyHint?.("app.tools.expand", ...)`（旧宿主不传该函数则省略提示） |
+| 转录条目渲染 | `pi.registerEntryRenderer(ENTRY_TYPE, (entry, options, theme) => ...)` | 行计划（前缀 / 文案 / 语义色 / 折叠与展开判定）由 `src/ui.ts` 的 `entryRenderPlan` 产出，装配层只做 `TONE_COLOR` 映射与 `Box`/`Text` 装箱；`hint` 传 `options.keyHint?.("app.tools.expand", ...)` 的结果（旧宿主不传该函数则不提示，是否渲染由 `entryRenderPlan` 按 `expanded` 决定） |
 
 ## 7. 配置契约
 
@@ -198,7 +200,7 @@ A→E 依次执行，前一步给出可用模型就返回：
 | 纯函数模块 | 边界穷举（`route-policy` / `degrade` / `command` / `model-ref` / `ui` / `transcript`） |
 | 纯 IO 模块 | 临时目录 + 真实文件（`state` / `config`） |
 | 策略层 | `router.test.ts` 用**端口桩 + 固定时钟**覆盖全部策略分支（桩刻意不复用 `src/state.ts`，以便独立断言单调合并语义） |
-| 装配层 | `entry.test.ts` 是唯一 stub `pi` 的集成测试：虚拟模型注册、路由、状态推进、配置缺失路径、命令执行 |
+| 装配层 | `entry.test.ts` 是唯一 stub `pi` 的集成测试：虚拟模型注册、路由、状态推进、配置缺失路径、命令执行与条目渲染；可下沉的判定（补全匹配、条目行计划）已在 `command.ts` / `ui.ts` 单测覆盖 |
 
 运行方式与 CI 见 [`AGENTS.md`](../AGENTS.md#常用命令与-ci-对齐)；要点是同一套 `node:test` 用例同时跑在 Bun 与 Node ≥ 22.19 两条路径上，CI 各有一条 job 守护。
 

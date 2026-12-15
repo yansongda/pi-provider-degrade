@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LoadedModel } from "../src/config.ts";
-import { DEGRADE_REASON, DEGRADE_TRIGGER, ENTRY_PREFIX } from "../src/constants.ts";
+import { DEGRADE_REASON, DEGRADE_TRIGGER, ENTRY_KIND, ENTRY_PREFIX, MANUAL_DEGRADE_NOTE, MESSAGES } from "../src/constants.ts";
 import { formatClock } from "../src/degrade.ts";
 import type { DegradeEntry } from "../src/state.ts";
 import {
@@ -12,6 +12,7 @@ import {
 	entryErrorDetail,
 	entryErrorText,
 	entryNoDataText,
+	entryRenderPlan,
 	footerActive,
 	footerDegraded,
 	levelBadge,
@@ -249,4 +250,84 @@ test("ui 模块只做格式化：输出不含 undefined/NaN", () => {
 		...commandStatusHeader({ configPath: "c", stateFile: "s" }),
 	].join("\n");
 	assert.equal(/undefined|NaN/.test(text), false);
+});
+
+// ---------------------------------------------------------------------------
+// entryRenderPlan：转录条目行计划（前缀 + 语义色 + 折叠判定，装配层只着色）
+// ---------------------------------------------------------------------------
+
+const DEGRADE_DATA = {
+	kind: ENTRY_KIND.DEGRADE,
+	provider: "volcengine",
+	from: "volcengine",
+	level: 1,
+	to: "workbuddy/deepseek-v4.1-flash",
+	until: UNTIL,
+	reason: "AccountQuotaExceeded",
+	trigger: DEGRADE_TRIGGER.RETRY,
+	errorMessage: "AccountQuotaExceeded: detail",
+} as const;
+
+const MANUAL_DATA = {
+	...DEGRADE_DATA,
+	reason: DEGRADE_REASON.MANUAL,
+	trigger: DEGRADE_TRIGGER.MANUAL,
+	errorMessage: MANUAL_DEGRADE_NOTE,
+} as const;
+
+/** 行计划 → 每行纯文本（按色段拼接，等价于装配层着色后的文本）。 */
+function planText(data: Parameters<typeof entryRenderPlan>[0], input: Parameters<typeof entryRenderPlan>[1]): string[] {
+	return entryRenderPlan(data, input).map((line) => line.map((s) => s.text).join(""));
+}
+
+test("entryRenderPlan：无数据 → 前缀 + 语义色占位文案", () => {
+	const lines = entryRenderPlan(undefined, { expanded: false });
+	assert.deepEqual(lines.map((l) => l.map((s) => s.tone)), [["accent", "dim"]]);
+	assert.equal(planText(undefined, { expanded: false })[0], `${ENTRY_PREFIX} ${entryNoDataText()}`);
+});
+
+test("entryRenderPlan：恢复条目 → success 单行", () => {
+	const data = { kind: ENTRY_KIND.RECOVER, provider: "volcengine" } as const;
+	assert.deepEqual(entryRenderPlan(data, { expanded: false }).map((l) => l.map((s) => s.tone)), [["accent", "success"]]);
+	assert.equal(planText(data, { expanded: false })[0], `${ENTRY_PREFIX} ${recoverNotice("volcengine")}`);
+});
+
+test("entryRenderPlan：错误条目折叠给展开提示，展开给原文且不再提示", () => {
+	const data = { kind: ENTRY_KIND.ERROR, provider: "volcengine", message: "boom detail" } as const;
+
+	const collapsed = entryRenderPlan(data, { expanded: false, hint: "展开错误详情" });
+	assert.deepEqual(collapsed.map((l) => l.map((s) => s.tone)), [["accent", "warning"], ["dim"]]);
+	assert.equal(collapsed[1][0].text, "展开错误详情");
+	assert.equal(entryRenderPlan(data, { expanded: false }).length, 1, "旧宿主不传 hint 则不渲染提示");
+
+	const expanded = planText(data, { expanded: true, hint: "展开错误详情" });
+	assert.deepEqual(expanded, [`${ENTRY_PREFIX} ${entryErrorText("volcengine")}`, "boom detail"]);
+});
+
+test("entryRenderPlan：降级条目与 notify 同句，折叠提示 / 展开原文二选一", () => {
+	const expected = degradeLine({
+		trigger: DEGRADE_TRIGGER.RETRY,
+		provider: "volcengine",
+		reason: "AccountQuotaExceeded",
+		level: 1,
+		to: "workbuddy/deepseek-v4.1-flash",
+		until: UNTIL,
+	});
+
+	assert.deepEqual(planText(DEGRADE_DATA, { expanded: false, hint: "展开错误详情" }), [
+		`${ENTRY_PREFIX} ${expected}`,
+		"展开错误详情",
+	]);
+	assert.deepEqual(planText(DEGRADE_DATA, { expanded: true, hint: "展开错误详情" }), [
+		`${ENTRY_PREFIX} ${expected}`,
+		"AccountQuotaExceeded: detail",
+	]);
+});
+
+test("entryRenderPlan：手动降级没有错误原文 → 既不回显占位文本也不提示展开", () => {
+	assert.deepEqual(planText(MANUAL_DATA, { expanded: false, hint: "展开错误详情" }), [
+		`${ENTRY_PREFIX} ${degradeLine({ trigger: DEGRADE_TRIGGER.MANUAL, provider: "volcengine", reason: DEGRADE_REASON.MANUAL, level: 1, to: "workbuddy/deepseek-v4.1-flash", until: UNTIL })}`,
+	]);
+	assert.deepEqual(planText(MANUAL_DATA, { expanded: true, hint: "展开错误详情" }), planText(MANUAL_DATA, { expanded: false }));
+	assert.equal(planText(MANUAL_DATA, { expanded: true }).join("").includes(MANUAL_DEGRADE_NOTE), false);
 });

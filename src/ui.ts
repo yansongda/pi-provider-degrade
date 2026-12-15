@@ -1,7 +1,7 @@
 /**
  * 用户文案组装（纯函数模块，无 pi 依赖）。
  *
- * - 负责人读提示、页脚状态、转录条目与 `/provider-degrade` 命令输出
+ * - 负责人读提示、页脚状态、转录条目（含渲染行计划）与 `/provider-degrade` 命令输出
  * - 只做「选模板 + 汇总/截断/多行组装」：字面文案全部来自 `./constants.ts` 的 `MESSAGES`，
  *   时间统一用 `formatClock` 格式化后传给模板（模板因此不需要依赖任何工具函数）
  */
@@ -9,6 +9,8 @@
 import type { LoadedModel } from "./config.ts";
 import {
 	DEGRADE_TRIGGER,
+	ENTRY_KIND,
+	ENTRY_PREFIX,
 	LEVEL_BADGES,
 	MAX_ERROR_DISPLAY_CHARS,
 	MESSAGES,
@@ -18,6 +20,7 @@ import { formatClock } from "./degrade.ts";
 import { refText } from "./model-ref.ts";
 import { clampLevel } from "./route-policy.ts";
 import { activeEntryOf, type DegradeEntry, type StateFile } from "./state.ts";
+import type { RouteEntryData } from "./transcript.ts";
 
 /** 档位徽标：0–9 用圈码，≥10 直接数字（与 `MESSAGES` 的 `⓪` 同一套视觉语言）。 */
 export function levelBadge(level: number): string {
@@ -177,5 +180,66 @@ export function renderStatusLines(input: {
 			}),
 		);
 	}
+	return lines;
+}
+
+// ---------------------------------------------------------------------------
+// 转录条目渲染计划（装配层只按语义色着色 + 装箱）
+// ---------------------------------------------------------------------------
+
+/** 条目文案的语义色：具体主题色名由装配层映射（本模块因此不依赖 pi-tui 的类型）。 */
+export type EntryTone = "accent" | "success" | "warning" | "dim";
+
+/** 同一行可混排多个色段（前缀与正文着色不同）。 */
+export interface EntrySegment {
+	tone: EntryTone;
+	text: string;
+}
+
+export type EntryLine = EntrySegment[];
+
+/**
+ * 转录条目的行计划：判定与文案全在这里，装配层只做着色与装箱。
+ *
+ * - 前缀 `ENTRY_PREFIX` 由本函数加在首行（模板本身不带前缀：所有条目同一出口）
+ * - `hint` 传宿主 `options.keyHint?.()` 的结果即可：**是否渲染由本函数按 `expanded` 决定**（折叠时才提示展开）
+ * - 手动降级没有错误原文（`errorMessage` 只是占位符 `MANUAL_DEGRADE_NOTE`）：既不追加原文段，也不给展开提示
+ */
+export function entryRenderPlan(
+	data: RouteEntryData | undefined,
+	input: { expanded: boolean; hint?: string },
+): EntryLine[] {
+	const prefix: EntrySegment = { tone: "accent", text: ENTRY_PREFIX };
+	/** 首行：前缀 + 空格 + 正文。 */
+	const head = (text: string, tone: EntryTone): EntryLine => [prefix, { tone, text: ` ${text}` }];
+	/** 折叠时的展开提示（已展开或宿主不传 keyHint 则省略）。 */
+	const hintLine = (): EntryLine[] => (input.expanded || !input.hint ? [] : [[{ tone: "dim", text: input.hint }]]);
+
+	if (!data) return [head(entryNoDataText(), "dim")];
+	if (data.kind === ENTRY_KIND.RECOVER) return [head(recoverNotice(data.provider), "success")];
+	if (data.kind === ENTRY_KIND.ERROR) {
+		const lines: EntryLine[] = [head(entryErrorText(data.provider), "warning")];
+		if (input.expanded) lines.push([{ tone: "dim", text: entryErrorDetail(data.message) }]);
+		lines.push(...hintLine());
+		return lines;
+	}
+
+	// 降级：文案与 notify 同一句
+	const lines: EntryLine[] = [
+		head(
+			degradeLine({
+				trigger: data.trigger,
+				provider: data.from,
+				reason: data.reason,
+				level: data.level,
+				to: data.to,
+				until: data.until,
+			}),
+			"warning",
+		),
+	];
+	const hasErrorDetail = data.trigger !== DEGRADE_TRIGGER.MANUAL;
+	if (input.expanded && hasErrorDetail) lines.push([{ tone: "dim", text: entryErrorDetail(data.errorMessage) }]);
+	if (hasErrorDetail) lines.push(...hintLine());
 	return lines;
 }
