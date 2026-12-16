@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1 - 2026-12-16
+
+无代码变更：首个经 GitHub Actions（tag → `release.yml`、OIDC Trusted Publishing、`--provenance`）发布的版本，功能与 0.4.0 完全一致。
+
+### 工程
+
+- 版本号 0.4.0 → 0.4.1：用于验证 `tag → release.yml` 的 OIDC 发布链路（ 0.4.0 为首次发布特例、由本机手动 `npm publish`，无 provenance）；`src/`、`extensions/` 与 0.4.0 无差异
+
 ## 0.4.0 - 2026-12-16
 
 分发更名迁移到 `@yansongda/pi-provider-degrade` 并适配 pi 1.10：命令、配置文件/状态文件、扩展入口与转录条目同步更名；补齐虚拟模型指向校验、reload 空闲守卫与虚拟模型卸载，默认额度错误清单对齐宿主 1.10。
