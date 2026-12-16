@@ -52,6 +52,28 @@ test("合并：盘上更深的活跃档位不被回退（changed=false）", () =
 	assert.equal(readState(path).degraded.volcengine?.level, 2);
 });
 
+test("合并：与盘上完全一致且无可剪枝 → 跳过写盘（不改文件、不遗留 tmp）", () => {
+	const path = tempStatePath();
+	upsertEntry(path, "volcengine", entry(), NOW);
+	const old = new Date(NOW - 3_600_000);
+	utimesSync(path, old, old);
+	const before = statSync(path).mtimeMs;
+
+	const result = upsertEntry(path, "volcengine", entry(), NOW);
+	assert.equal(result.changed, false);
+	assert.deepEqual(result.entry, entry());
+	assert.equal(statSync(path).mtimeMs, before, "内容未变不应重写文件");
+	assert.deepEqual(readdirSync(join(path, "..")), ["provider-degrade-state.json"], "不应遗留 tmp 文件");
+});
+
+test("合并：仅 `at` 变化也要写盘（其实时落盘）", () => {
+	const path = tempStatePath();
+	upsertEntry(path, "volcengine", entry(), NOW);
+	const result = upsertEntry(path, "volcengine", entry({ at: NOW + 1000 }), NOW);
+	assert.equal(result.changed, false);
+	assert.equal(readState(path).degraded.volcengine?.at, NOW + 1000);
+});
+
 test("合并：同档位盘上恢复时间更晚时保留盘上窗口，不被并发写改短", () => {
 	const path = tempStatePath();
 	upsertEntry(path, "volcengine", entry({ level: 1, until: NOW + 3_600_000 }), NOW);
@@ -156,6 +178,12 @@ test("readState：结构非法的条目被忽略，合法条目保留", () => {
 		"utf8",
 	);
 	assert.deepEqual(Object.keys(readState(path).degraded), ["good"]);
+});
+
+test("readState：degraded 为数组 → 视为空状态", () => {
+	const path = tempStatePath();
+	writeFileSync(path, JSON.stringify({ version: 1, degraded: [entry()] }), "utf8");
+	assert.deepEqual(readState(path), { version: 1, degraded: {} });
 });
 
 test("readState：version 缺失或不是当前版本 → 空状态（不按错误语义读写）", () => {

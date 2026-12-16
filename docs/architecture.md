@@ -132,10 +132,10 @@ A→E 依次执行，前一步给出可用模型就返回：
 | 规则 | 实现位置 | 说明 |
 |---|---|---|
 | 键 = `chain[0]` 的 provider | `config.ts` 计算 `LoadedModel.stateKey` | 同一 provider 下的多个虚拟模型**共享档位** |
-| 读取容错 | `state.ts` 的 `readState` | 文件缺失/损坏/`version` 不符/字段非法一律当作空状态，不抛异常；不做缓存（避免读到陈旧快照） |
+| 读取容错 | `state.ts` 的 `readState` | 文件缺失/损坏/`version` 不符/字段非法/`degraded` 为数组一律当作空状态，不抛异常；不做缓存（避免读到陈旧快照） |
 | 原子写 | `state.ts` 的 `writeState` | 先写 `<path>.<pid>.tmp` 再 `rename`；失败清理临时文件并返回 `writeError`（用户看到「仅本进程生效」后缀） |
 | 单调合并 | `state.ts` 的 `upsertEntry` | 盘上同 key 条目仍活跃（`until > now`）**且**（档位更深，或同档位恢复时间更晚）时保留盘上条目：既避免父/子进程并发写把档位回退，也避免把同一档位的窗口改短 |
-| 剪枝 | `state.ts` 的 `prune` | 每次写入清理 `until + 24h < now` 的历史条目；`clearEntry` 在 key 不存在时也剪枝（无可清理处才跳过写盘） |
+| 剪枝 | `state.ts` 的 `prune` | 每次写入清理 `until + 24h < now` 的历史条目；`clearEntry` 在 key 不存在时也剪枝；两处入口都在「无可清理且盘上无变化」时跳过写盘 |
 | 恢复墓碑 | `router.ts` 的 `notePrimarySuccess` | 写 `{ level: 0, until: now, reason: "recovered" }`：让「已恢复」提示只出现一次，并发下也不会清掉他进程刚写入的更深活跃条目 |
 
 已知取舍：读-改-写之间**没有文件锁**，两个进程同时写**不同** key 时理论上可丢一条记录；该 provider 的下一次请求会重新降级，可自愈。
