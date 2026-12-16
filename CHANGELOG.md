@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.4.0 - 2026-12-16
+
+分发更名迁移到 `@yansongda/pi-provider-degrade` 并适配 pi 1.10：命令、配置文件/状态文件、扩展入口与转录条目同步更名；补齐虚拟模型指向校验、reload 空闲守卫与虚拟模型卸载，默认额度错误清单对齐宿主 1.10。
+
+### 变更
+
+- BREAKING: 分发名 `@yansongda/pi-provider-chain` → `@yansongda/pi-provider-degrade`（新 npm 包，旧名不保留不兼容）；安装/升级改为 `pi install npm:@yansongda/pi-provider-degrade`，pi-subagents 的 `defaultSubagentOnlyExtensions` 同步改包名（`package.json` / `README.md` / `README.zh-CN.md`）
+- BREAKING: 命令 `/chain` → `/provider-degrade`（子命令 `status` / `degrade [时长]` / `reset` / `reload` 与 `primary` / `clear` 别名不变）；扩展入口 `extensions/provider-chain.ts` → `extensions/provider-degrade.ts`（`package.json` / `src/constants.ts` / `extensions/provider-degrade.ts`）
+- BREAKING: 配置文件与状态文件更名：`provider-chain.json` → `provider-degrade.json`、`provider-chain-state.json` → `provider-degrade-state.json`（需手动迁移）；转录条目前缀与条目类型统一为 `[pi-provider-degrade]`（旧条目不再由本扩展渲染）（`src/constants.ts`）
+- BREAKING: 状态条目字段收紧：缺 `reason`（或空串）与 `at` 的条目按非法忽略，不再回落 `quota` / 当前时间（`src/state.ts`）
+- BREAKING: 转录条目 `RouteEntryData` 的 `from` / `provider` / `trigger` 收紧为必填，删除旧条目缺省兼容（`src/transcript.ts` / `src/ui.ts`）
+- 默认 `degradePatterns` 14 → 24：新增 10 项对齐宿主 pi 1.10 的不可重试额度/订阅限制清单（`GoUsageLimitError`、`Monthly usage limit reached`、`reached today's` 等），由 `agent_before_settle` 兜底命中（`src/constants.ts`）
+- `models[].chain[]` 不得指向本扩展注册的虚拟模型：`chain[0]` 指向时整体报错，`chain[1..]` 静默忽略（`src/config.ts`）
+- 宿主依赖对齐 pi `^1.10.0`，`engines.node` ≥ 22.19.0（`package.json`）
+
+### 功能
+
+- `/provider-degrade reload`：先判 `ctx.isIdle()`，流式/压缩中提示稍后重载；`ctx.reload()` 抛错时提示失败原因（`extensions/provider-degrade.ts` / `src/constants.ts`）
+- `/reload` 时撤销本扩展注册的虚拟模型（`session_shutdown` 且 `reason === "reload"`），避免配置删改后旧虚拟模型残留（`extensions/provider-degrade.ts`）
+- 转录条目折叠提示改用宿主注入的 `options.keyHint?.("app.tools.expand", …)`，用户自定义键绑定也能正确显示（`extensions/provider-degrade.ts` / `src/constants.ts`）
+
+### 修复
+
+- 手动 `/provider-degrade degrade` 的转录条目不再提示展开、展开后不再回显占位文案（`src/ui.ts`）
+- 路由解析过滤虚拟模型（`api === "pi-virtual"`），不再把虚拟模型当作物理目标派发（`extensions/provider-degrade.ts` / `src/constants.ts`）
+- 状态合并：同档位并发写入保留更晚的恢复时间，不再把降级窗口改短（`src/state.ts`）
+- 状态写入：合并结果与盘上完全一致（含 `at`）且无可剪枝条目时跳过写盘，避免幂等操作重写文件（`src/state.ts`）
+- 状态读取：`degraded` 为数组时按空状态处理（`src/state.ts`）
+
+### 工程
+
+- 装配层拆分为 `createRuntime` / `portsFor` / `registerEntryRenderer` / `registerCommand` / `registerVirtualModels` / `registerEvents`，入口 `default` 只做编排（`extensions/provider-degrade.ts`）
+- 命令补全下沉为纯函数 `completeCommandArgs`（`src/command.ts`）；转录条目渲染拆出纯函数行计划 `entryRenderPlan`（`src/ui.ts`），装配层只做着色与装箱
+- 删除未使用的 `DEGRADE_REASON.QUOTA`（`src/constants.ts`）
+- 测试：8 个测试文件 +392/−49，新增 reload 守卫与失败提示、reload 卸载虚拟模型、条目渲染计划、逐词补全、虚拟模型指向校验、pi 1.10 默认 pattern、跳过写盘与 `at` 落盘、`degraded` 数组等用例（共 163 用例）
+- 文档/示例同步更名与 pi 1.10 事实：`README.md` / `README.zh-CN.md` / `examples/provider-degrade.json` / `examples/README.md` / `docs/architecture.md` / `AGENTS.md` / `.agents/skills/release/SKILL.md`
+- `CHANGELOG.md` 按真实 diff 补正已发布的 0.3.0 段落（更正记录）
+
 ## 0.3.1 - 2026-11-11
 
 文档收束：移除日期化设计记录与 docs 索引，架构文档按当前实现校正；扩展代码与运行时行为不变。
