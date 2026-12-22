@@ -26,6 +26,25 @@ export type RouteEntryData =
 			trigger: DegradeTrigger;
 			errorMessage: string;
 	  }
+	| {
+			kind: typeof ENTRY_KIND.UNAVAILABLE;
+			/** 状态键 = 链路主用 provider */
+			provider: string;
+			/** 受限方 provider（当前档位所属） */
+			from: string;
+			/** 不可用的物理模型 `provider/id`（句首点名，用户要看的就是它拼错与否） */
+			ref: string;
+			level: number;
+			/** 推进到的物理模型 `provider/id` */
+			to: string;
+			until: number;
+			/** 不可用原因（模型不存在 / 未配置凭证） */
+			reason: string;
+			/** 触发路径（仅落盘留痕，不渲染） */
+			trigger: DegradeTrigger;
+			/** 全部被跳过项的清单（展开时展示） */
+			errorMessage: string;
+	  }
 	| { kind: typeof ENTRY_KIND.RECOVER; provider: string }
 	| { kind: typeof ENTRY_KIND.ERROR; provider: string; message: string };
 

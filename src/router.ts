@@ -5,7 +5,8 @@
  * 副作用（状态文件、宿主注册表、UI、转录）经 `RouterPorts` 注入，因此可以脱离 pi 单测。
  *
  * 语义要点（与宿主契约对齐）：
- * - 只有额度类错误才推进档位：`parseDegrade` 命中即降级，429 瞬时限流 / 5xx / 网络错误不干预
+ * - 只有额度类错误才按额度语义推进档位：`parseDegrade` 命中即降级，429 瞬时限流 / 5xx / 网络错误不干预
+ * - 链路项不可用（不存在 / 未配置凭证）同样推进档位：逐档写状态 + 提示 + 转录，窗口用默认时长
  * - `retry` / `continuation` 且失败（或上一响应）就是当前档位 → 复用同档位，保住 prompt cache 与思考签名
  * - `retry` 的档位推进不得停在失败模型上：`next = max(当前档位, 失败模型下标 + 1)`（钳制到链路范围）
  * - `settle` 兜底路径只接管「失败者就是当前档位」的情形（调用方要剔除那条消息并续跑一次）
@@ -36,6 +37,8 @@ import {
 	footerDegraded,
 	recoverNotice,
 	renderStatusLines,
+	unavailableDetailText,
+	unavailableLine,
 } from "./ui.ts";
 
 /** 物理模型的**结构下限**：路由结果只需能被宿主识别（真实类型由装配层实例化为 pi 的 `Model`）。 */
@@ -175,6 +178,11 @@ export function createRouter<M extends PhysicalModel, TLevel extends string>(
 		);
 	}
 
+	/** 状态快照 + 本次写入的条目：页脚与下一次推进复用同一快照，不再重读状态文件。 */
+	function withEntry(state: StateFile, provider: string, entry: DegradeEntry): StateFile {
+		return { ...state, degraded: { ...state.degraded, [provider]: entry } };
+	}
+
 	/**
 	 * 写入降级状态；仅在状态变化时做 UI 提示（幂等）。`from` 为受限方 provider（notify 与转录条目共用）。
 	 *
@@ -183,7 +191,16 @@ export function createRouter<M extends PhysicalModel, TLevel extends string>(
 	 */
 	function applyDegrade(
 		model: LoadedModel,
-		info: { from: string; level: number; until: number; reason: string; errorMessage: string; trigger: DegradeTrigger },
+		info: {
+			from: string;
+			level: number;
+			until: number;
+			reason: string;
+			errorMessage: string;
+			trigger: DegradeTrigger;
+			/** 不可用触发：句首点名的 `provider/id` 与可读原因（其余触发路径不传，走 `degradeLine`） */
+			unavailable?: { ref: string; text: string };
+		},
 		now: number,
 		baseState: StateFile,
 	): { entry: DegradeEntry; changed: boolean } {
@@ -194,36 +211,59 @@ export function createRouter<M extends PhysicalModel, TLevel extends string>(
 		);
 		const entry = applied.entry;
 		const to = refText(model.chain[clampLevel(entry.level, model.chain.length)]);
+		const errorMessage = info.errorMessage.slice(0, MAX_ERROR_STORE_CHARS);
 
 		if (applied.changed) {
+			const unavailable = info.unavailable;
 			ports.notify(
-				degradeLine({
-					trigger: info.trigger,
-					provider: info.from,
-					reason: entry.reason,
-					level: entry.level,
-					to,
-					until: entry.until,
-					writeFailed: !!applied.writeError,
-				}),
+				unavailable
+					? unavailableLine({
+						ref: unavailable.ref,
+						reason: unavailable.text,
+						level: entry.level,
+						to,
+						until: entry.until,
+						writeFailed: !!applied.writeError,
+					})
+					: degradeLine({
+						trigger: info.trigger,
+						provider: info.from,
+						reason: entry.reason,
+						level: entry.level,
+						to,
+						until: entry.until,
+						writeFailed: !!applied.writeError,
+					}),
 				NOTIFY_KIND.WARNING,
 			);
-			ports.append({
-				kind: ENTRY_KIND.DEGRADE,
-				provider: model.stateKey,
-				from: info.from,
-				level: entry.level,
-				to,
-				until: entry.until,
-				reason: entry.reason,
-				trigger: info.trigger,
-				errorMessage: info.errorMessage.slice(0, MAX_ERROR_STORE_CHARS),
-			});
+			ports.append(
+				unavailable
+					? {
+						kind: ENTRY_KIND.UNAVAILABLE,
+						provider: model.stateKey,
+						from: info.from,
+						ref: unavailable.ref,
+						level: entry.level,
+						to,
+						until: entry.until,
+						reason: unavailable.text,
+						trigger: info.trigger,
+						errorMessage,
+					}
+					: {
+						kind: ENTRY_KIND.DEGRADE,
+						provider: model.stateKey,
+						from: info.from,
+						level: entry.level,
+						to,
+						until: entry.until,
+						reason: entry.reason,
+						trigger: info.trigger,
+						errorMessage,
+					},
+			);
 		}
-		refreshStatus(now, {
-			...baseState,
-			degraded: { ...baseState.degraded, [model.stateKey]: entry },
-		});
+		refreshStatus(now, withEntry(baseState, model.stateKey, entry));
 		return { entry, changed: applied.changed };
 	}
 
@@ -281,12 +321,60 @@ export function createRouter<M extends PhysicalModel, TLevel extends string>(
 			const state = ports.readState();
 			let level = activeLevel(model, state, now);
 			const failedRef = refOf(request.failed?.model);
+			/** 本次请求内累积的状态快照（A / A2 写入后合成，页脚与后续推进共用） */
+			let snapshot = state;
+
+			/** 不可用原因：目录里查不到 = 模型不存在（多半是拼写/大小写）；目录里有但无凭证 = 未配置凭证。 */
+			const unavailableReasonOf = (ref: ModelRef): string => {
+				const key = refText(ref);
+				if (!catalogCache.has(key)) catalogCache.set(key, ports.catalog(ref));
+				return catalogCache.get(key) ? MESSAGES.unavailableReasonNoAuth : MESSAGES.unavailableReasonMissing;
+			};
 
 			// A. 额度类错误 → 推进链路（retry 快路径）
 			const errorText = request.reason === "retry" ? request.failed?.message?.errorMessage : undefined;
 			if (errorText) {
 				const entry = applyFailure(model, { errorText, failedRef, trigger: DEGRADE_TRIGGER.RETRY }, { state, now });
-				if (entry) level = clampLevel(entry.level, model.chain.length);
+				if (entry) {
+					level = clampLevel(entry.level, model.chain.length);
+					snapshot = withEntry(snapshot, model.stateKey, entry);
+				}
+			}
+
+			// A2. 当前档位模型不可用（不存在 / 未配置凭证）→ 逐档推进到下一个可用档位
+			//     每跳一档各发一条提示与转录条目；探活复用 resolveOnce 的 memo（一次请求内每个 ref 只查一次）。
+			//     当前档位之后一个可用模型都没有时不写状态（不把状态指向不可用档位），交回 decideRoute 兜底 / 回落主用。
+			while (level < model.chain.length - 1) {
+				const ref = model.chain[level];
+				if (!ref || resolveOnce(ref)) break;
+				let ahead = false;
+				for (let i = level + 1; i < model.chain.length; i++) {
+					const candidate = model.chain[i];
+					if (candidate && resolveOnce(candidate)) {
+						ahead = true;
+						break;
+					}
+				}
+				if (!ahead) break;
+				const reason = unavailableReasonOf(ref);
+				const entry = applyDegrade(
+					model,
+					{
+						from: ref.provider,
+						level: level + 1,
+						until: now + clampDegradeMs(cfg.defaultDegradeMs, cfg.maxDegradeMs),
+						reason: DEGRADE_REASON.UNAVAILABLE,
+						errorMessage: unavailableDetailText({ ref: refText(ref), reason }),
+						trigger: DEGRADE_TRIGGER.UNAVAILABLE,
+						unavailable: { ref: refText(ref), text: reason },
+					},
+					now,
+					snapshot,
+				).entry;
+				const next = clampLevel(entry.level, model.chain.length);
+				snapshot = withEntry(snapshot, model.stateKey, entry);
+				if (next <= level) break; // 盘上条目未前进（无后备 / 已到链尾）→ 停
+				level = next;
 			}
 
 			// B/C. 复用同档位（保 prompt cache 与思考签名）+ D. 定档

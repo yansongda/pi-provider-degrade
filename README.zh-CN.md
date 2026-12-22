@@ -9,7 +9,8 @@
 ## 特性
 
 - **只对额度类错误降级**：429 瞬时限流、5xx、网络错误不干预，交回 Pi 自身重试。
-- **两条触发路径**：`retry` 快路径（可重试错误）；`agent_before_settle` 兜底路径（不可重试错误，剔除失败消息后续跑一次）。
+- **链路项不可用也会降级**：`chain` 里的模型不存在（拼写/大小写写错）或未配置凭证时，同样推进档位并在会话内提示（逐档各一条）与页脚显示，不再静默跳到后备。
+- **三条触发路径**：`retry` 快路径（可重试额度错误）；`agent_before_settle` 兜底路径（不可重试错误，剔除失败消息后续跑一次）；`route()` 探活路径（当前档位模型不可用）。
 - **保缓存**：`retry` 同档位、`continuation` 沿用上一物理模型，尽量避免 prompt cache / 思考签名失效。
 - **可解释**：notify 提示 + 页脚**常驻显示当前目标物理模型**（档位 0 用 `⓪`；降级后改用 `①` 等档位徽标并给出最早恢复时间与所属 provider）+ 转录内可见条目（前缀 `[pi-provider-degrade]`，**不进模型上下文**）。
 - **自动恢复**：降级窗口按错误里的 `reset at ...` 解析，解析不到用默认时长；窗口过期后首次主用成功即提示恢复。
@@ -127,6 +128,7 @@ pi list
 读状态文件 → level（0 = 主用，1..n = 后备链路下标，窗口过期自动回到 0）
         │
         ├─ retry 且错误文本命中 degradePatterns → 推进 level 并写状态（快路径）
+        ├─ 当前档位模型不可用（不存在 / 未配置凭证）→ 逐档推进 level 并写状态（探活路径）
         ├─ retry / continuation 且失败或上一模型就是当前档位 → 复用（保缓存）
         ├─ 否则从当前档位向后找有凭证的模型，再向前兜底
         ▼
@@ -135,7 +137,9 @@ pi list
 
 不可重试的额度错误（如 403 订阅过期）由 `agent_before_settle` 兜底：命中后先写入降级状态，再剔除这条失败消息并续跑一次；若定位不到失败消息所在的 entry（无法剔除），仍会写入状态，让下一次请求走备用。
 
-页脚常驻显示**当前选中模型**的目标物理模型（档位 0 时为 `⓪ volcengine/…`；降级中为 `① workbuddy/… · volcengine 2026-10-28 23:59 恢复`，徽标即链路档位，时间取该链路仍活跃条目里**最早恢复**的那条、前面的 provider 即该窗口所属方；所有时间统一 `YYYY-MM-DD HH:mm`），其它模型的降级信息由 `/provider-degrade status` 全量展示；转录条目前缀为 `[pi-provider-degrade]`，共三种可见条目：降级（`kind: "degrade"`，含受限 provider `from`、原因 `reason` 与触发路径 `trigger`；文案与 notify 同一句）、恢复（`kind: "recover"`；文案与 notify 同一句）、路由异常（`kind: "error"`，回落链路第一个 provider 但把异常留在转录里便于排查）。
+当前档位模型不可用（`chain` 里写错模型名，或该 provider 未配置凭证）时，`route()` 会逐档推进到下一个可用档位：每跳一档写一次状态（`reason: "unavailable"`，窗口用 `defaultDegradeMs`）、发一条 notify 与转录条目；提示会点名不可用的 `provider/id` 并区分「模型不存在，检查拼写/大小写」与「未配置凭证」。窗口内不重复提示，窗口过期后自动重新探活主用；修好配置后可用 `/provider-degrade reset` 立即回到主用。链路里一个可用模型都没有时不写状态，直接回落主用让 Pi 报出真实错误。
+
+页脚常驻显示**当前选中模型**的目标物理模型（档位 0 时为 `⓪ volcengine/…`；降级中为 `① workbuddy/… · volcengine 2026-10-28 23:59 恢复`，徽标即链路档位，时间取该链路仍活跃条目里**最早恢复**的那条、前面的 provider 即该窗口所属方；所有时间统一 `YYYY-MM-DD HH:mm`），其它模型的降级信息由 `/provider-degrade status` 全量展示；转录条目前缀为 `[pi-provider-degrade]`，共四种可见条目：降级（`kind: "degrade"`，含受限 provider `from`、原因 `reason` 与触发路径 `trigger`；文案与 notify 同一句）、不可用（`kind: "unavailable"`，点名不可用的 `provider/id` 与原因，展开给出清单与修复提示；文案与 notify 同一句）、恢复（`kind: "recover"`；文案与 notify 同一句）、路由异常（`kind: "error"`，回落链路第一个 provider 但把异常留在转录里便于排查）。
 
 ## 开发
 

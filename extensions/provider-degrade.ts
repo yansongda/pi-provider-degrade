@@ -65,8 +65,8 @@ interface Runtime {
 	readonly cfg: LoadedConfig;
 	readonly models: readonly LoadedModel[];
 	readonly byId: ReadonlyMap<string, LoadedModel>;
-	/** `message_end` 只需判断 provider 是否属于任一链路的 `chain[0]`，预先建 Set 避免每轮线性扫描。 */
-	readonly stateKeys: ReadonlySet<string>;
+	/** `message_end` 只需判断 provider 是否属于任一链路的成员（含后备），预先建 Set 避免每轮线性扫描。 */
+	readonly chainProviders: ReadonlySet<string>;
 	/** 每次按当前 `ctx` 现建 router（router 无状态，档位一律现读状态文件）。 */
 	routerFor(ctx: ExtensionContext): DegradeRouter;
 }
@@ -74,7 +74,7 @@ interface Runtime {
 function createRuntime(pi: ExtensionAPI, cfg: LoadedConfig): Runtime {
 	const models = cfg.models;
 	const byId = new Map(models.map((m) => [m.config.id, m] as const));
-	const stateKeys = new Set(models.map((m) => m.stateKey));
+	const chainProviders = new Set(models.flatMap((m) => m.chain.map((ref) => ref.provider)));
 	/**
 	 * 页脚文案去重：内容未变则不重复调用 `ctx.ui.setStatus`（避免每轮响应重绘）。
 	 * 跨 session 共享是有意设计（同一进程内页脚内容一致，无需重绘）。
@@ -140,7 +140,7 @@ function createRuntime(pi: ExtensionAPI, cfg: LoadedConfig): Runtime {
 		cfg,
 		models,
 		byId,
-		stateKeys,
+		chainProviders,
 		routerFor: (ctx) => createRouter<RegistryModel, ThinkingLevel>(cfg, portsFor(ctx)),
 	};
 }
@@ -294,7 +294,7 @@ function registerEvents(pi: ExtensionAPI, runtime: Runtime): void {
 		const message = event.message;
 		if (!message || message.role !== "assistant") return;
 		if (message.stopReason === "error" || message.stopReason === "aborted") return;
-		if (!runtime.stateKeys.has(message.provider)) return;
+		if (!runtime.chainProviders.has(message.provider)) return;
 		// 恢复判定与页脚刷新共用同一份已读快照（不再二次读状态 / 二次刷新）
 		runtime.routerFor(ctx).notePrimarySuccess(message.provider);
 	});

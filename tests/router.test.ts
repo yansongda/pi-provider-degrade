@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LoadedConfig, LoadedModel } from "../src/config.ts";
 import { DEGRADE_REASON, DEGRADE_TRIGGER, ENTRY_KIND, NOTIFY_KIND, type NotifyKind } from "../src/constants.ts";
-import { compileDegradePatterns, compileResetPattern } from "../src/degrade.ts";
+import { compileDegradePatterns, compileResetPattern, formatClock } from "../src/degrade.ts";
 import { parseRef, refText, type ModelRef } from "../src/model-ref.ts";
 import { createRouter, type PhysicalModel, type Router, type RouterPorts } from "../src/router.ts";
 import type { DegradeEntry, StateFile } from "../src/state.ts";
@@ -217,11 +217,137 @@ test("retry 但错误未命中额度 pattern：不降级，复用同档位", () 
 	assert.equal(h.notifications.length, 0);
 });
 
+test("A2 链路项不可用：chain[0] 不在目录 → 逐档写状态 + 提示「模型不存在」+ 条目 + 页脚", () => {
+	const h = makeHarness({ available: ["workbuddy/deepseek-v4.1-flash"] });
+	const result = h.router.route(h.models[0]!, { reason: "user", thinkingLevel: "max" });
+
+	assert.equal(result.model.provider, "workbuddy");
+	assert.equal(result.thinkingLevel, "max", "不可用推进不沿用失败请求的思考档位");
+	assert.equal(h.state.degraded.volcengine?.level, 1);
+	assert.equal(h.state.degraded.volcengine?.reason, DEGRADE_REASON.UNAVAILABLE);
+	assert.equal(h.state.degraded.volcengine?.until, NOW + 3_600_000, "无 reset 信息 → 用默认时长");
+	assert.equal(h.calls.upserts, 1);
+	assert.equal(h.notifications.length, 1);
+	assert.equal(h.notifications[0]?.kind, NOTIFY_KIND.WARNING);
+	assert.equal(
+		h.notifications[0]?.message,
+		`⚠ volcengine/deepseek-v4.1-flash 不可用（模型不存在，检查拼写/大小写）→ ① workbuddy/deepseek-v4.1-flash · ${formatClock(NOW + 3_600_000)} 恢复`,
+		"notify 与转录条目同一句，且句首点名拼错的那个 provider/id",
+	);
+	assert.equal(h.entries.length, 1);
+	const entry = h.entries[0];
+	assert.equal(entry?.kind, ENTRY_KIND.UNAVAILABLE);
+	if (entry?.kind !== ENTRY_KIND.UNAVAILABLE) return;
+	assert.equal(entry.trigger, DEGRADE_TRIGGER.UNAVAILABLE);
+	assert.equal(entry.provider, "volcengine", "状态键仍是 chain[0] 的 provider");
+	assert.equal(entry.from, "volcengine");
+	assert.equal(entry.ref, "volcengine/deepseek-v4.1-flash");
+	assert.equal(entry.to, "workbuddy/deepseek-v4.1-flash");
+	assert.equal(entry.reason, "模型不存在，检查拼写/大小写");
+	assert.ok(entry.errorMessage.includes("不可用项: volcengine/deepseek-v4.1-flash"), entry.errorMessage);
+	assert.ok(h.statuses.at(-1)?.startsWith("① workbuddy/deepseek-v4.1-flash · "), h.statuses.at(-1));
+	assert.ok(h.statuses.at(-1)?.includes("volcengine"), h.statuses.at(-1));
+});
+
+test("A2 链路项不可用：目录里有但无凭证 → 提示「未配置凭证」", () => {
+	const h = makeHarness({
+		available: ["workbuddy/deepseek-v4.1-flash"],
+		catalog: ["volcengine/deepseek-v4.1-flash"],
+	});
+	h.router.route(h.models[0]!, { reason: "user", thinkingLevel: "low" });
+	assert.equal(h.notifications.length, 1);
+	assert.ok(h.notifications[0]?.message.includes("不可用（未配置凭证）"), h.notifications[0]?.message);
+});
+
+test("A2 链路项不可用：窗口内不重复写状态与提示；窗口过期后重新探活再提示一次", () => {
+	const active = makeHarness({
+		available: ["workbuddy/deepseek-v4.1-flash"],
+		state: { volcengine: { level: 1, until: NOW + 3_600_000, reason: DEGRADE_REASON.UNAVAILABLE, at: NOW } },
+	});
+	assert.equal(active.router.route(active.models[0]!, { reason: "user", thinkingLevel: "low" }).model.provider, "workbuddy");
+	assert.equal(active.calls.upserts, 0);
+	assert.equal(active.notifications.length, 0);
+	assert.equal(active.entries.length, 0);
+
+	const expired = makeHarness({
+		available: ["workbuddy/deepseek-v4.1-flash"],
+		state: { volcengine: { level: 1, until: NOW - 1, reason: DEGRADE_REASON.UNAVAILABLE, at: NOW - 100 } },
+	});
+	assert.equal(expired.router.route(expired.models[0]!, { reason: "user", thinkingLevel: "low" }).model.provider, "workbuddy");
+	assert.equal(expired.calls.upserts, 1, "窗口过期 → 重新写一个新窗口");
+	assert.equal(expired.notifications.length, 1, "配置未修时每窗口提示一次");
+	assert.equal(expired.state.degraded.volcengine?.until, NOW + 3_600_000);
+});
+
+test("A2 链路项不可用：连续两档不可用 → 逐档各发一条提示，一次请求推进到 ②", () => {
+	const h = makeHarness({ chain: ["volcengine/a", "workbuddy/b", "glm/c"], available: ["glm/c"] });
+	const result = h.router.route(h.models[0]!, { reason: "user", thinkingLevel: "low" });
+
+	assert.equal(result.model.provider, "glm");
+	assert.equal(h.state.degraded.volcengine?.level, 2, "最终档位是 ②");
+	assert.equal(h.calls.upserts, 2, "逐档各写一次");
+	assert.equal(h.notifications.length, 2, "逐档各发一条提示（不合并）");
+	assert.ok(h.notifications[0]?.message.includes("⚠ volcengine/a 不可用"), h.notifications[0]?.message);
+	assert.ok(h.notifications[0]?.message.includes("① workbuddy/b"), h.notifications[0]?.message);
+	assert.ok(h.notifications[1]?.message.includes("⚠ workbuddy/b 不可用"), h.notifications[1]?.message);
+	assert.ok(h.notifications[1]?.message.includes("② glm/c"), h.notifications[1]?.message);
+	assert.equal(h.entries.length, 2);
+	assert.equal(h.entries[0]?.kind, ENTRY_KIND.UNAVAILABLE);
+	assert.equal(h.entries[1]?.kind, ENTRY_KIND.UNAVAILABLE);
+	assert.ok(h.statuses.at(-1)?.startsWith("② glm/c · "), h.statuses.at(-1));
+});
+
+test("A2 不误伤：429 瞬时限流不推进档位，当前档位可用时零写入", () => {
+	const h = makeHarness({ chain: ["volcengine/a", "workbuddy/b"], available: ["volcengine/a"] });
+	const result = h.router.route(h.models[0]!, {
+		reason: "retry",
+		thinkingLevel: "max",
+		failed: {
+			model: { provider: "volcengine", id: "a" },
+			thinkingLevel: "low",
+			message: { errorMessage: "429 Too Many Requests" },
+		},
+	});
+	assert.equal(result.model.provider, "volcengine");
+	assert.equal(result.thinkingLevel, "low");
+	assert.equal(h.calls.upserts, 0);
+	assert.equal(h.notifications.length, 0);
+});
+
+test("A2 状态文件写入失败：提示带「仅本进程生效」，本次仍跳到可用档位", () => {
+	const h = makeHarness({ available: ["workbuddy/deepseek-v4.1-flash"], writeError: "EACCES" });
+	const result = h.router.route(h.models[0]!, { reason: "user", thinkingLevel: "low" });
+	assert.equal(result.model.provider, "workbuddy");
+	assert.equal(h.notifications.length, 1);
+	assert.ok(h.notifications[0]?.message.includes("仅本进程生效"), h.notifications[0]?.message);
+	assert.equal(h.entries.length, 1, "转录条目照常写入");
+});
+
+test("A 段 + A2 串联：额度降级到 ① 后发现 ① 不可用 → 再推进到 ②，页脚取合并后的快照", () => {
+	const h = makeHarness({ chain: ["volcengine/a", "workbuddy/b", "glm/c"], available: ["glm/c"] });
+	const result = h.router.route(h.models[0]!, {
+		reason: "retry",
+		thinkingLevel: "max",
+		failed: { model: { provider: "volcengine", id: "a" }, thinkingLevel: "low", message: quotaError },
+	});
+
+	assert.equal(result.model.provider, "glm");
+	assert.equal(h.state.degraded.volcengine?.level, 2);
+	assert.equal(h.state.degraded.volcengine?.reason, DEGRADE_REASON.UNAVAILABLE, "最后一跳的原因是不可用");
+	assert.equal(h.notifications.length, 2, "额度降级一条 + 不可用一条");
+	assert.ok(h.notifications[0]?.message.includes("额度受限"), h.notifications[0]?.message);
+	assert.ok(h.notifications[1]?.message.includes("⚠ workbuddy/b 不可用"), h.notifications[1]?.message);
+	assert.ok(h.statuses.at(-1)?.startsWith("② glm/c · "), h.statuses.at(-1));
+	assert.equal(h.calls.reads, 1, "整条链路只读一次状态文件（页脚与逐档推进共用合成快照）");
+});
+
 test("全链路都没有凭证：回落主用目录对象（让 Pi 报出真实错误）", () => {
 	const h = makeHarness({ available: [], catalog: ["volcengine/deepseek-v4.1-flash"] });
 	const result = h.router.route(h.models[0]!, { reason: "user", thinkingLevel: "low" });
 	assert.equal(result.model.provider, "volcengine");
 	assert.equal(h.entries.length, 0, "回落主用是正常路径，不写异常条目");
+	assert.equal(h.calls.upserts, 0, "链路里一个可用模型都没有 → 不写状态（不指向不可用档位）");
+	assert.equal(h.notifications.length, 0);
 });
 
 test("连主用都不存在：抛错并带上引用", () => {

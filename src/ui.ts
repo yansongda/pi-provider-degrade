@@ -8,6 +8,7 @@
 
 import type { LoadedModel } from "./config.ts";
 import {
+	DEGRADE_REASON,
 	DEGRADE_TRIGGER,
 	ENTRY_KIND,
 	ENTRY_PREFIX,
@@ -65,6 +66,38 @@ export function degradeLine(input: {
 /** 恢复提示：notify 与转录条目共用同一句（恢复方回到档位 ⓪）。 */
 export function recoverNotice(provider: string): string {
 	return MESSAGES.recovered(provider);
+}
+
+/**
+ * 链路项不可用文案：notify 与转录条目共用同一句（句首点名被跳过的 `provider/id`）。
+ * 与 `degradeLine` 分开的原因：额度降级说「受限方 provider + 原因」，不可用要说「哪个 `provider/id` 不可用 + 为何」。
+ */
+export function unavailableLine(input: {
+	ref: string;
+	reason: string;
+	level: number;
+	to: string;
+	until: number;
+	writeFailed?: boolean;
+}): string {
+	return MESSAGES.unavailableNotice({
+		ref: input.ref,
+		reason: input.reason,
+		badge: levelBadge(input.level),
+		to: input.to,
+		untilText: formatClock(input.until),
+		writeFailed: input.writeFailed,
+	});
+}
+
+/** 转录条目展开后的不可用项清单（逐档推进时每次一项）。 */
+export function unavailableDetailText(item: { ref: string; reason: string }): string {
+	return MESSAGES.unavailableDetail(MESSAGES.unavailableItem(item));
+}
+
+/** `/provider-degrade status` 里 `reason` 的可读展示：内部原因映射成中文，pattern 原文原样。 */
+export function reasonText(reason: string): string {
+	return reason === DEGRADE_REASON.UNAVAILABLE ? MESSAGES.reasonUnavailable : reason;
 }
 
 /** 转录条目：无数据（条目被外部修改或写入失败）。 */
@@ -133,7 +166,9 @@ export function describeModel(input: {
 		MESSAGES.describeLink(model.chain.map(refText).join(MESSAGES.chainSeparator)),
 		MESSAGES.describeState(status),
 	];
-	if (active) lines.push(MESSAGES.describeReason({ reason: active.reason, untilText: formatClock(active.until) }));
+	if (active) {
+		lines.push(MESSAGES.describeReason({ reason: reasonText(active.reason), untilText: formatClock(active.until) }));
+	}
 	return lines;
 }
 
@@ -217,6 +252,20 @@ export function entryRenderPlan(
 
 	if (!data) return [head(entryNoDataText(), "dim")];
 	if (data.kind === ENTRY_KIND.RECOVER) return [head(recoverNotice(data.provider), "success")];
+	if (data.kind === ENTRY_KIND.UNAVAILABLE) {
+		const lines: EntryLine[] = [
+			head(
+				unavailableLine({ ref: data.ref, reason: data.reason, level: data.level, to: data.to, until: data.until }),
+				"warning",
+			),
+		];
+		if (input.expanded) {
+			lines.push([{ tone: "dim", text: entryErrorDetail(data.errorMessage) }]);
+			lines.push([{ tone: "dim", text: MESSAGES.unavailableFixHint }]);
+		}
+		lines.push(...hintLine());
+		return lines;
+	}
 	if (data.kind === ENTRY_KIND.ERROR) {
 		const lines: EntryLine[] = [head(entryErrorText(data.provider), "warning")];
 		if (input.expanded) lines.push([{ tone: "dim", text: entryErrorDetail(data.message) }]);

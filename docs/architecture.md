@@ -64,6 +64,7 @@ A→E 依次执行，前一步给出可用模型就返回：
 | 段 | 条件 | 行为 |
 |---|---|---|
 | A | `reason === "retry"` 且带 `failed.message.errorMessage` | `applyFailure(trigger: "retry")`：命中额度类关键词才**推进档位**（见 4） |
+| A2 | 当前档位模型不可用（不存在 / 未配置凭证） | 逐档推进到下一个可用档位：每跳一档 `applyDegrade(trigger: "unavailable", reason: "unavailable")` 一次（各一条提示 + 转录条目，窗口用 `defaultDegradeMs`）；链路里（当前档位及之后）一个可用模型都没有时不写状态 |
 | B | `retry` 且失败模型 == 当前档位且可用 | 复用同档位 + 沿用失败请求的思考档位（`keepThinkingLevel`，保 prompt cache 与思考签名） |
 | C | `continuation` 且上一成功响应 == 当前档位且可用 | 沿用同档位与上一思考档位 |
 | D | 其余情况 | 从当前档位向链尾找第一个**有凭证**的模型；找不到再向前兜底 |
@@ -72,15 +73,19 @@ A→E 依次执行，前一步给出可用模型就返回：
 要点：
 
 - **可用 = 存在、不是虚拟模型且有凭证**：`ports.resolve` 内部为 `ctx.modelRegistry.find()` + 排除 `api === "pi-virtual"` + `hasConfiguredAuth()`（虚拟 provider 的 `hasConfiguredAuth` 也返回 true，而宿主 `ModelRoute` 必须指向物理模型）；一次请求内每个 `provider/id` 只查一次（含兜底 `catalog` 查询）。
+- **不可用原因靠 `catalog` 探针区分**：`resolve` 失败但 `catalog` 命中 = 未配置凭证；`catalog` 也未命中 = 模型不存在（多半是拼写/大小写）。无需额外端口。
+- **A2 的推进是逐档的**：每跳一档写一次状态（`from` = 被跳过项所属 provider、`level = 当前 + 1`），因此连续两档不可用会发两条提示（不合并）；单调合并会保留他进程写入的更深档位，此时 `changed=false` 不重复提示。
+- **A 段与 A2 共用一份状态快照**：A 段写入后把条目合进 `snapshot`，A2 与页脚都基于同一份快照，整条链路不重读状态文件。
 - `route()` 内任何异常都会先尝试回落主用，并在能回落时追加一条 `[pi-provider-degrade] error` 转录条目（**不进模型上下文**），避免真实异常被掩盖。
 - 宿主传入的 `reason` 有四种：`user` / `continuation` / `retry` / `direct`；只有 `retry` 会触发 A 段。
 
-### 3.3 两条降级触发路径
+### 3.3 三条降级触发路径
 
 | 路径 | 宿主事件 | 适用 | 流程 |
 |---|---|---|---|
 | 快路径 | `route()` 内的 A 段 | 可重试错误（429 之外的额度类） | 命中关键词 → 写状态 → 返回备用档位模型 |
 | 兜底路径 | `pi.on("agent_before_settle")` | **不可重试**错误（如 403 订阅过期） | 先写状态（保证下一次请求走备用）→ 再定位失败消息所在 entry → 两者都成功才返回 `{ entries: [剔除该条的 context_edit], continue: true }`；定位不到则**只写状态、不续跑** |
+| 探活路径 | `route()` 内的 A2 段 | 当前档位模型不可用（模型不存在 / 未配置凭证） | 逐档写状态（`reason: "unavailable"`，窗口 `defaultDegradeMs`）→ 每档一条 notify + 转录条目 → 推进到下一个可用档位；全部不可用则不写状态，回落主用让 Pi 报真实错误 |
 
 ### 3.4 恢复
 
@@ -101,7 +106,7 @@ A→E 依次执行，前一步给出可用模型就返回：
 | 档位 | 统一 `⓪①②…⑨`（≥10 直接数字），不再出现 `level=N` 或把 `→` / `↓` 当档位前缀 |
 | 时间 | 统一 `YYYY-MM-DD HH:mm`（`formatClock` 单参数、不依赖 locale）；notify、条目、页脚、`/provider-degrade status` 共用 |
 | 分隔 | 元信息 ` · `；链路成员 ` → `；附加说明 `；` |
-| 事件句 | 降级 `⚠ <受限方> <原因> → <徽标> <目标> · <时间> 恢复`；恢复 `✓ 已恢复到 ⓪ <provider>`；notify 与转录条目同一句 |
+| 事件句 | 降级 `⚠ <受限方> <原因> → <徽标> <目标> · <时间> 恢复`；不可用 `⚠ <provider/id> 不可用（<原因>）→ <徽标> <目标> · <时间> 恢复`；恢复 `✓ 已恢复到 ⓪ <provider>`；notify 与转录条目同一句 |
 | 条目前缀 | `[pi-provider-degrade]`，由渲染器统一加（模板本身不带前缀） |
 | 回到档位 0 | 一律写 `回到 ⓪ <provider>`；只有 `/provider-degrade status` 的主用行与页脚写完整 `⓪ <provider/id>` |
 | 过期提示 | 只在模型状态行出现一次（`staleHint` 已删除） |
@@ -109,12 +114,14 @@ A→E 依次执行，前一步给出可用模型就返回：
 
 ## 4. 降级语义不变量
 
-1. **只有额度类错误才推进档位**：判定是「错误文本按配置 pattern 做忽略大小写的子串匹配」。429 瞬时限流 / 5xx / 网络错误不干预，交回 Pi 自身重试。
+1. **只有额度类错误与链路项不可用才推进档位**：额度判定是「错误文本按配置 pattern 做忽略大小写的子串匹配」，429 瞬时限流 / 5xx / 网络错误不干预，交回 Pi 自身重试；链路项不可用（`ports.resolve` 探测失败）同样推进，但走 `trigger/reason = "unavailable"` 且窗口固定用 `defaultDegradeMs`。
 2. 推进不得停在失败模型上：`next = clampLevel(max(当前档位, 失败模型下标 + 1), 链路长度)`；`next <= 当前档位` 表示已无后备，不推进。
 3. `settle` 兜底只接管「失败者就是当前档位」的情形（因为它要剔除那条失败消息）。
 4. 档位越界一律钳制：`clampLevel` 对非有限值按 0、越界钳到 `[0, chain.length - 1]` —— 状态文件可能被外部改写，每个读取点都用它兜底。
 5. 受限方 provider 按失败模型反查（`chain[失败下标].provider`）：档位 ≥ 1 时它不是状态键，报错文案必须显示真正受限的那一方。
 6. 手动 `/provider-degrade degrade` 只推进到第 1 档；状态未变化时不重复回显（反馈由降级通知承担）。
+7. 不可用推进不得把状态指向不可用档位：链路里（当前档位及之后）一个可用模型都没有时不写状态，交回 `decideRoute` 向前兜底 / 回落主用；逐档推进时每档各发一条提示（不合并）。
+8. 已知边界：状态档位不可用但更浅档位可用（如手动降到 ① 而 ① 无凭证）时，`decideRoute` 向前兜底回到 ⓪，但状态与页脚仍显示 ①（`refreshStatus` 不探活；要彻底修正需给它加探活）。
 
 ## 5. 状态文件契约
 
@@ -137,6 +144,7 @@ A→E 依次执行，前一步给出可用模型就返回：
 | 单调合并 | `state.ts` 的 `upsertEntry` | 盘上同 key 条目仍活跃（`until > now`）**且**（档位更深，或同档位恢复时间更晚）时保留盘上条目：既避免父/子进程并发写把档位回退，也避免把同一档位的窗口改短 |
 | 剪枝 | `state.ts` 的 `prune` | 每次写入清理 `until + 24h < now` 的历史条目；`clearEntry` 在 key 不存在时也剪枝；两处入口都在「无可清理且盘上无变化」时跳过写盘 |
 | 恢复墓碑 | `router.ts` 的 `notePrimarySuccess` | 写 `{ level: 0, until: now, reason: "recovered" }`：让「已恢复」提示只出现一次，并发下也不会清掉他进程刚写入的更深活跃条目 |
+| `reason` 取值 | `constants.ts` 的 `DEGRADE_REASON` | 命中 pattern 时为 pattern 原文；内部原因：`manual`（手动降级）、`unavailable`（链路项不可用）、`recovered`（恢复墓碑）。`state.ts` 只校验非空字符串，新增取值不改变文件结构/版本 |
 
 已知取舍：读-改-写之间**没有文件锁**，两个进程同时写**不同** key 时理论上可丢一条记录；该 provider 的下一次请求会重新降级，可自愈。
 

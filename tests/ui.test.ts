@@ -16,8 +16,11 @@ import {
 	footerActive,
 	footerDegraded,
 	levelBadge,
+	reasonText,
 	recoverNotice,
 	renderStatusLines,
+	unavailableDetailText,
+	unavailableLine,
 } from "../src/ui.ts";
 
 const UNTIL = new Date(2026, 9, 28, 23, 59).getTime();
@@ -159,6 +162,49 @@ test("recoverNotice：notify 与条目共用同一句", () => {
 	assert.equal(recoverNotice("volcengine"), "✓ 已恢复到 ⓪ volcengine");
 });
 
+test("unavailableLine：notify 与条目共用同一句，句首点名不可用的 provider/id", () => {
+	const shared = `⚠ volcengine/deepseek-v4.1-flash 不可用（模型不存在，检查拼写/大小写）→ ① workbuddy/deepseek-v4.1-flash · ${UNTIL_TEXT} 恢复`;
+	assert.equal(
+		unavailableLine({
+			ref: "volcengine/deepseek-v4.1-flash",
+			reason: MESSAGES.unavailableReasonMissing,
+			level: 1,
+			to: "workbuddy/deepseek-v4.1-flash",
+			until: UNTIL,
+		}),
+		shared,
+	);
+	assert.equal(
+		unavailableLine({
+			ref: "volcengine/deepseek-v4.1-flash",
+			reason: MESSAGES.unavailableReasonNoAuth,
+			level: 1,
+			to: "workbuddy/deepseek-v4.1-flash",
+			until: UNTIL,
+			writeFailed: true,
+		}),
+		`⚠ volcengine/deepseek-v4.1-flash 不可用（未配置凭证）→ ① workbuddy/deepseek-v4.1-flash · ${UNTIL_TEXT} 恢复；状态写入失败，仅本进程生效`,
+	);
+});
+
+test("unavailableDetailText：展开后的不可用项清单", () => {
+	assert.equal(
+		unavailableDetailText({ ref: "baidu/X", reason: MESSAGES.unavailableReasonNoAuth }),
+		"不可用项: baidu/X（未配置凭证）",
+	);
+});
+
+test("reasonText：内部原因映射成中文，pattern 原文原样", () => {
+	assert.equal(reasonText(DEGRADE_REASON.UNAVAILABLE), "模型不可用");
+	assert.equal(reasonText("AccountQuotaExceeded"), "AccountQuotaExceeded");
+});
+
+test("describeModel：不可用降级的 reason 展示为「模型不可用」", () => {
+	const unavailable: DegradeEntry = { level: 1, until: UNTIL, reason: DEGRADE_REASON.UNAVAILABLE, at: UNTIL - 3_600_000 };
+	const lines = describeModel({ virtualProvider: "yansongda", model: MODEL, active: unavailable });
+	assert.equal(lines[3], `  原因: 模型不可用 · ${UNTIL_TEXT} 恢复`);
+});
+
 test("describeModel：降级中（含原因与恢复时间）", () => {
 	const lines = describeModel({ virtualProvider: "yansongda", model: MODEL, active: ACTIVE });
 	assert.equal(lines.length, 4);
@@ -242,6 +288,9 @@ test("ui 模块只做格式化：输出不含 undefined/NaN", () => {
 		footerActive("t"),
 		footerDegraded({ level: 2, target: "t", provider: "k", until: UNTIL }),
 		recoverNotice("p"),
+		unavailableLine({ ref: "p/x", reason: MESSAGES.unavailableReasonMissing, level: 2, to: "t", until: UNTIL, writeFailed: false }),
+		unavailableDetailText({ ref: "p/x", reason: MESSAGES.unavailableReasonNoAuth }),
+		reasonText(DEGRADE_REASON.UNAVAILABLE),
 		entryNoDataText(),
 		entryErrorText("p"),
 		entryErrorDetail("x"),
@@ -321,6 +370,38 @@ test("entryRenderPlan：降级条目与 notify 同句，折叠提示 / 展开原
 	assert.deepEqual(planText(DEGRADE_DATA, { expanded: true, hint: "展开错误详情" }), [
 		`${ENTRY_PREFIX} ${expected}`,
 		"AccountQuotaExceeded: detail",
+	]);
+});
+
+test("entryRenderPlan：不可用条目与 notify 同句，展开给清单与修复提示", () => {
+	const data = {
+		kind: ENTRY_KIND.UNAVAILABLE,
+		provider: "volcengine",
+		from: "volcengine",
+		ref: "volcengine/deepseek-v4.1-flash",
+		level: 1,
+		to: "workbuddy/deepseek-v4.1-flash",
+		until: UNTIL,
+		reason: MESSAGES.unavailableReasonMissing,
+		trigger: DEGRADE_TRIGGER.UNAVAILABLE,
+		errorMessage: unavailableDetailText({ ref: "volcengine/deepseek-v4.1-flash", reason: MESSAGES.unavailableReasonMissing }),
+	} as const;
+	const expected = unavailableLine({
+		ref: "volcengine/deepseek-v4.1-flash",
+		reason: MESSAGES.unavailableReasonMissing,
+		level: 1,
+		to: "workbuddy/deepseek-v4.1-flash",
+		until: UNTIL,
+	});
+
+	assert.deepEqual(planText(data, { expanded: false, hint: "展开错误详情" }), [
+		`${ENTRY_PREFIX} ${expected}`,
+		"展开错误详情",
+	]);
+	assert.deepEqual(planText(data, { expanded: true, hint: "展开错误详情" }), [
+		`${ENTRY_PREFIX} ${expected}`,
+		"不可用项: volcengine/deepseek-v4.1-flash（模型不存在，检查拼写/大小写）",
+		MESSAGES.unavailableFixHint,
 	]);
 });
 

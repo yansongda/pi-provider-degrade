@@ -53,6 +53,8 @@ export const STATE_VERSION = 1;
 export const DEGRADE_REASON = {
 	RECOVERED: "recovered",
 	MANUAL: "manual",
+	/** 链路项不可用（模型不存在 / 未配置凭证）：非额度错误，但同样推进档位。 */
+	UNAVAILABLE: "unavailable",
 } as const;
 
 /** 触发路径（转录条目 `trigger`）：区分「谁触发」这次降级。 */
@@ -60,6 +62,8 @@ export const DEGRADE_TRIGGER = {
 	RETRY: "retry",
 	SETTLE: "settle",
 	MANUAL: "manual",
+	/** 路由探活发现当前档位模型不可用（不存在 / 未配置凭证）。 */
+	UNAVAILABLE: "unavailable",
 } as const;
 
 export type DegradeTrigger = (typeof DEGRADE_TRIGGER)[keyof typeof DEGRADE_TRIGGER];
@@ -67,7 +71,12 @@ export type DegradeTrigger = (typeof DEGRADE_TRIGGER)[keyof typeof DEGRADE_TRIGG
 export const NOTIFY_KIND = { INFO: "info", WARNING: "warning", ERROR: "error" } as const;
 export type NotifyKind = (typeof NOTIFY_KIND)[keyof typeof NOTIFY_KIND];
 
-export const ENTRY_KIND = { DEGRADE: "degrade", RECOVER: "recover", ERROR: "error" } as const;
+export const ENTRY_KIND = {
+	DEGRADE: "degrade",
+	RECOVER: "recover",
+	ERROR: "error",
+	UNAVAILABLE: "unavailable",
+} as const;
 
 /** TUI 主题色名（渲染层用）。 */
 export const THEME_COLOR = {
@@ -165,6 +174,20 @@ export const MESSAGES = {
 	/** 手动降级文案（`/provider-degrade degrade`）：同样被 notify 与转录条目共用；没有「受限原因」可述，故不套用上面那句。 */
 	manualDegradeNotice: (p: { provider: string; badge: string; to: string; untilText: string; writeFailed?: boolean }) =>
 		`⚠ 手动降级 ${p.provider} → ${p.badge} ${p.to} · ${p.untilText} 恢复${p.writeFailed ? WRITE_FAILED_SUFFIX : ""}`,
+	/** 链路项不可用文案：notify 与转录条目共用同一句（句首点名被跳过的 `provider/id`）。 */
+	unavailableNotice: (p: { ref: string; reason: string; badge: string; to: string; untilText: string; writeFailed?: boolean }) =>
+		`⚠ ${p.ref} 不可用（${p.reason}）→ ${p.badge} ${p.to} · ${p.untilText} 恢复${p.writeFailed ? WRITE_FAILED_SUFFIX : ""}`,
+	/** 不可用原因：目录里查不到（多半是拼写/大小写）与目录里有但没凭证，处置方式不同，必须分开说。 */
+	unavailableReasonMissing: "模型不存在，检查拼写/大小写",
+	unavailableReasonNoAuth: "未配置凭证",
+	/** 转录条目展开后的不可用项清单（一次跳过多个时逐项列出）。 */
+	unavailableDetail: (items: string) => `不可用项: ${items}`,
+	/** 不可用项清单的单项。 */
+	unavailableItem: (p: { ref: string; reason: string }) => `${p.ref}（${p.reason}）`,
+	/** 转录条目展开后的修复提示（状态窗口内不会回探主用，可手动清除立即生效）。 */
+	unavailableFixHint: "修好配置后可 /provider-degrade reset 立即回到主用",
+	/** `/provider-degrade status` 里 `reason: "unavailable"` 的可读文案。 */
+	reasonUnavailable: "模型不可用",
 	/** 恢复文案：notify 与转录条目共用同一句（`⓪` 后的 provider 是恢复方）。 */
 	recovered: (provider: string) => `✓ 已恢复到 ${PRIMARY_BADGE} ${provider}`,
 	/** 路由异常（已回到档位 0）的转录条目文案。 */
