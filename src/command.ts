@@ -8,7 +8,6 @@
 
 import { parseDurationMs } from "./degrade.ts";
 
-
 export type CommandAction = "status" | "degrade" | "reset" | "reload";
 
 export interface ParsedCommand {

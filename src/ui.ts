@@ -9,19 +9,19 @@
 import type { LoadedModel } from "./config.ts";
 import {
 	DEGRADE_REASON,
-	DEGRADE_TRIGGER,
 	ENTRY_KIND,
 	ENTRY_PREFIX,
 	LEVEL_BADGES,
 	MAX_ERROR_DISPLAY_CHARS,
 	MESSAGES,
-	type DegradeTrigger,
+	UNAVAILABLE_REASON,
+	type UnavailableReason,
 } from "./constants.ts";
 import { formatClock } from "./degrade.ts";
 import { refText } from "./model-ref.ts";
 import { clampLevel } from "./route-policy.ts";
 import { activeEntryOf, type DegradeEntry, type StateFile } from "./state.ts";
-import type { RouteEntryData } from "./transcript.ts";
+import type { DegradedEntry, RouteEntryData } from "./transcript.ts";
 
 /** 档位徽标：0–9 用圈码，≥10 直接数字（与 `MESSAGES` 的 `⓪` 同一套视觉语言）。 */
 export function levelBadge(level: number): string {
@@ -29,38 +29,28 @@ export function levelBadge(level: number): string {
 	return LEVEL_BADGES[n] ?? String(n);
 }
 
+/** 不可用原因代码 → 文案：目录里查不到（多半是拼写/大小写）与目录里有但没凭证，处置方式不同，必须分开说。 */
+export function unavailableReasonText(reason: UnavailableReason): string {
+	return reason === UNAVAILABLE_REASON.NOAUTH ? MESSAGES.unavailableReasonNoAuth : MESSAGES.unavailableReasonMissing;
+}
+
 /**
- * 降级文案：notify 与转录条目**共用同一个出口**，按触发路径选模板 ——
- * `manual`（`/provider-degrade degrade`）→「手动降级」，其余 →「额度受限」（`writeFailed` 仅 notify 需要，可选）。
+ * 降级类提示：notify 与转录条目**共用同一份数据**（`DegradedEntry`）渲染出同一句话，按条目种类选模板 ——
+ * `manual` →「手动降级」，`unavailable` → 句首点名被跳过的 `provider/id`，其余 →「额度受限」。
+ * `writeFailed` 仅 notify 需要：追加「仅本进程生效」说明（转录条目不带）。
  */
-export function degradeLine(input: {
-	trigger: DegradeTrigger;
-	provider: string;
-	reason: string;
-	level: number;
-	to: string;
-	until: number;
-	writeFailed?: boolean;
-}): string {
-	const untilText = formatClock(input.until);
-	const badge = levelBadge(input.level);
-	if (input.trigger === DEGRADE_TRIGGER.MANUAL) {
-		return MESSAGES.manualDegradeNotice({
-			provider: input.provider,
-			badge,
-			to: input.to,
-			untilText,
-			writeFailed: input.writeFailed,
-		});
+export function degradeNotice(data: DegradedEntry, writeFailed = false): string {
+	const { level, to, until } = data;
+	const untilText = formatClock(until);
+	const badge = levelBadge(level);
+	switch (data.kind) {
+		case ENTRY_KIND.DEGRADE:
+			return MESSAGES.quotaLimited({ provider: data.from, reason: data.reason, badge, to, untilText, writeFailed });
+		case ENTRY_KIND.MANUAL:
+			return MESSAGES.manualDegradeNotice({ provider: data.provider, badge, to, untilText, writeFailed });
+		case ENTRY_KIND.UNAVAILABLE:
+			return MESSAGES.unavailableNotice({ ref: data.ref, reason: unavailableReasonText(data.reason), badge, to, untilText, writeFailed });
 	}
-	return MESSAGES.quotaLimited({
-		provider: input.provider,
-		reason: input.reason,
-		badge,
-		to: input.to,
-		untilText,
-		writeFailed: input.writeFailed,
-	});
 }
 
 /** 恢复提示：notify 与转录条目共用同一句（恢复方回到档位 ⓪）。 */
@@ -68,31 +58,9 @@ export function recoverNotice(provider: string): string {
 	return MESSAGES.recovered(provider);
 }
 
-/**
- * 链路项不可用文案：notify 与转录条目共用同一句（句首点名被跳过的 `provider/id`）。
- * 与 `degradeLine` 分开的原因：额度降级说「受限方 provider + 原因」，不可用要说「哪个 `provider/id` 不可用 + 为何」。
- */
-export function unavailableLine(input: {
-	ref: string;
-	reason: string;
-	level: number;
-	to: string;
-	until: number;
-	writeFailed?: boolean;
-}): string {
-	return MESSAGES.unavailableNotice({
-		ref: input.ref,
-		reason: input.reason,
-		badge: levelBadge(input.level),
-		to: input.to,
-		untilText: formatClock(input.until),
-		writeFailed: input.writeFailed,
-	});
-}
-
 /** 转录条目展开后的不可用项清单（逐档推进时每次一项）。 */
-export function unavailableDetailText(item: { ref: string; reason: string }): string {
-	return MESSAGES.unavailableDetail(MESSAGES.unavailableItem(item));
+export function unavailableDetailText(item: { ref: string; reason: UnavailableReason }): string {
+	return MESSAGES.unavailableDetail(MESSAGES.unavailableItem({ ref: item.ref, reason: unavailableReasonText(item.reason) }));
 }
 
 /** `/provider-degrade status` 里 `reason` 的可读展示：内部原因映射成中文，pattern 原文原样。 */
@@ -238,7 +206,7 @@ export type EntryLine = EntrySegment[];
  *
  * - 前缀 `ENTRY_PREFIX` 由本函数加在首行（模板本身不带前缀：所有条目同一出口）
  * - `hint` 传宿主 `options.keyHint?.()` 的结果即可：**是否渲染由本函数按 `expanded` 决定**（折叠时才提示展开）
- * - 手动降级没有错误原文（`errorMessage` 只是占位符 `MANUAL_DEGRADE_NOTE`）：既不追加原文段，也不给展开提示
+ * - 三种降级条目的首行与 notify 同一句（同一份数据 `degradeNotice`）；手动降级没有可展开的详情，既不追加详情段也不给展开提示
  */
 export function entryRenderPlan(
 	data: RouteEntryData | undefined,
@@ -252,20 +220,6 @@ export function entryRenderPlan(
 
 	if (!data) return [head(entryNoDataText(), "dim")];
 	if (data.kind === ENTRY_KIND.RECOVER) return [head(recoverNotice(data.provider), "success")];
-	if (data.kind === ENTRY_KIND.UNAVAILABLE) {
-		const lines: EntryLine[] = [
-			head(
-				unavailableLine({ ref: data.ref, reason: data.reason, level: data.level, to: data.to, until: data.until }),
-				"warning",
-			),
-		];
-		if (input.expanded) {
-			lines.push([{ tone: "dim", text: entryErrorDetail(data.errorMessage) }]);
-			lines.push([{ tone: "dim", text: MESSAGES.unavailableFixHint }]);
-		}
-		lines.push(...hintLine());
-		return lines;
-	}
 	if (data.kind === ENTRY_KIND.ERROR) {
 		const lines: EntryLine[] = [head(entryErrorText(data.provider), "warning")];
 		if (input.expanded) lines.push([{ tone: "dim", text: entryErrorDetail(data.message) }]);
@@ -273,22 +227,13 @@ export function entryRenderPlan(
 		return lines;
 	}
 
-	// 降级：文案与 notify 同一句
-	const lines: EntryLine[] = [
-		head(
-			degradeLine({
-				trigger: data.trigger,
-				provider: data.from,
-				reason: data.reason,
-				level: data.level,
-				to: data.to,
-				until: data.until,
-			}),
-			"warning",
-		),
-	];
-	const hasErrorDetail = data.trigger !== DEGRADE_TRIGGER.MANUAL;
-	if (input.expanded && hasErrorDetail) lines.push([{ tone: "dim", text: entryErrorDetail(data.errorMessage) }]);
-	if (hasErrorDetail) lines.push(...hintLine());
+	const lines: EntryLine[] = [head(degradeNotice(data), "warning")];
+	if (data.kind === ENTRY_KIND.MANUAL) return lines;
+	const detail =
+		data.kind === ENTRY_KIND.UNAVAILABLE
+			? [unavailableDetailText(data), MESSAGES.unavailableFixHint]
+			: [entryErrorDetail(data.errorMessage)];
+	if (input.expanded) for (const text of detail) lines.push([{ tone: "dim", text }]);
+	lines.push(...hintLine());
 	return lines;
 }

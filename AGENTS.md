@@ -23,7 +23,7 @@ src/route-policy.ts           路由算法：该用链路里的哪一个（纯�
 src/router.ts                 策略唯一归属地：档位推进 / 路由决策 / 恢复墓碑 / 页脚 / 命令输出（端口注入，无 pi 依赖）
 src/state.ts                  状态文件读写：tmp+rename 原子写、单调合并、剪枝、版本校验（纯 IO）
 src/config.ts                 配置加载与校验（纯函数 + 只读 IO）
-src/transcript.ts             转录条目契约 + agent_before_settle 兜底路径的两步纯查询
+src/transcript.ts             转录条目契约（按事件种类判别）+ degradeEntry 构造 + agent_before_settle 兜底路径的两步纯查询
 src/command.ts                /provider-degrade 参数解析（action 归一化 + 时长）与子命令补全匹配（纯函数）
 src/ui.ts                     用户文案组装（选模板 + 汇总/截断 + `/provider-degrade status` 渲染 + 条目行计划 `entryRenderPlan` 的语义色），字面文案全部来自 constants.ts
 tests/*.test.ts               node:test 单测；entry.test.ts 是唯一 stub pi 的装配级集成测试
@@ -59,7 +59,7 @@ docs/architecture.md           当前状态文档：架构、数据流、模块�
 - 结构 `{"version": 1, "degraded": { <provider>: { level, until, reason, at } }}`；键是 `chain[0]` 的 provider（同一 provider 下所有虚拟模型共享档位）。
 - 写入：`tmp + rename` 原子替换；同 key 单调合并（盘上更深的活跃条目保留，绝不回退）；每次写入清理 `until + 24h` 的历史条目。
 - 读取：文件缺失、损坏或 `version` 不是 `1` 一律视为空状态，不抛异常（不做缓存，避免读到陈旧快照）。
-- 条目字段：`RouteEntryData` 的 `from` / `provider` / `trigger` 均为必填，不做缺字段兼容；状态条目要求 `level` / `until` / `reason`（非空）/ `at` 均为合法值，缺任一字段视为非法条目忽略。改字段名或结构属破坏性变更。
+- 条目字段：`RouteEntryData` 按事件种类判别（`degrade` / `manual` / `unavailable` / `recover` / `error`），每种只带自己需要的字段且均必填，不做缺字段兼容；降级类条目由 `degradeEntry` 构造、`degradeNotice` 出文案（notify 与条目同源）；状态条目要求 `level` / `until` / `reason`（非空）/ `at` 均为合法值，缺任一字段视为非法条目忽略。改字段名或结构属破坏性变更。
 
 ### 宿主契约要点
 

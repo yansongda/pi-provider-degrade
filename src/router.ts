@@ -13,32 +13,30 @@
  * - 降级窗口过期后，第一条主用成功响应写 `level: 0` 墓碑，让「已恢复」提示只出现一次
  */
 
-import type { LoadedConfig, LoadedModel } from "./config.ts";
+import { type LoadedConfig, type LoadedModel, modelOf } from "./config.ts";
 import {
 	DEGRADE_REASON,
 	DEGRADE_TRIGGER,
 	ENTRY_KIND,
-	MANUAL_DEGRADE_NOTE,
-	MAX_ERROR_STORE_CHARS,
 	MESSAGES,
 	NOTIFY_KIND,
+	UNAVAILABLE_REASON,
 	type DegradeTrigger,
 	type NotifyKind,
+	type UnavailableReason,
 } from "./constants.ts";
 import { clampDegradeMs, parseDegrade, parseResetTs } from "./degrade.ts";
 import { refOf, refText, type ModelRef } from "./model-ref.ts";
 import { clampLevel, decideRoute, levelOfRef, type RouteReason } from "./route-policy.ts";
 import { activeEntryOf, type DegradeEntry, type StateFile } from "./state.ts";
-import type { RouteEntryData } from "./transcript.ts";
+import { degradeEntry, type DegradeEvent, type RouteEntryData } from "./transcript.ts";
 import {
-	degradeLine,
 	deeperLevelKeptLine,
+	degradeNotice,
 	footerActive,
 	footerDegraded,
 	recoverNotice,
 	renderStatusLines,
-	unavailableDetailText,
-	unavailableLine,
 } from "./ui.ts";
 
 /** 物理模型的**结构下限**：路由结果只需能被宿主识别（真实类型由装配层实例化为 pi 的 `Model`）。 */
@@ -101,8 +99,8 @@ export interface Router<M extends PhysicalModel, TLevel extends string> {
 	refreshStatus(): void;
 	/** `/provider-degrade status` 的完整输出行（头部 + 各模型）。 */
 	statusLines(input: { selection?: string; unknown?: string }): string[];
-	/** 手动降级到第 1 档；返回回显行与通知级别（状态已变化时为空串，反馈由降级通知承担）。 */
-	manualDegrade(model: LoadedModel, durationMs?: number): { text: string; kind: NotifyKind };
+	/** 手动降级到第 1 档；返回回显行与通知级别（状态已变化时没有回显，反馈由降级通知承担）。 */
+	manualDegrade(model: LoadedModel, durationMs?: number): { text?: string; kind: NotifyKind };
 	/** 清除降级状态，返回给用户的一行结果与通知级别。 */
 	reset(model: LoadedModel): { text: string; kind: NotifyKind };
 }
@@ -157,7 +155,7 @@ export function createRouter<M extends PhysicalModel, TLevel extends string>(
 		const selection = ports.selection();
 		const model =
 			selection && selection.provider === cfg.virtualProvider
-				? cfg.models.find((candidate) => candidate.config.id === selection.id)
+				? modelOf(cfg, selection.id)
 				: undefined;
 		if (!model) {
 			ports.setStatus(undefined);
@@ -183,85 +181,41 @@ export function createRouter<M extends PhysicalModel, TLevel extends string>(
 		return { ...state, degraded: { ...state.degraded, [provider]: entry } };
 	}
 
+	/** 事件 → 状态文件里的 `reason`：额度降级记录命中的 pattern 原文，其余为内部原因。 */
+	function stateReason(event: DegradeEvent): string {
+		switch (event.kind) {
+			case "degrade":
+				return event.reason;
+			case "manual":
+				return DEGRADE_REASON.MANUAL;
+			case "unavailable":
+				return DEGRADE_REASON.UNAVAILABLE;
+		}
+	}
+
 	/**
-	 * 写入降级状态；仅在状态变化时做 UI 提示（幂等）。`from` 为受限方 provider（notify 与转录条目共用）。
+	 * 写入降级状态；仅在状态变化时做 UI 提示（幂等）。notify 与转录条目由**同一份条目数据**渲染
+	 * （`degradeEntry` 构造、`degradeNotice` 出文案），因此必然同句。
 	 *
 	 * `now` 与 `baseState` 由调用方传入：写入时间、剪枝与页脚都基于同一次读快照，写入后再合成快照
 	 * （以 `upsert` 返回的单调合并结果为准），因此不再为页脚重读状态文件。
 	 */
 	function applyDegrade(
 		model: LoadedModel,
-		info: {
-			from: string;
-			level: number;
-			until: number;
-			reason: string;
-			errorMessage: string;
-			trigger: DegradeTrigger;
-			/** 不可用触发：句首点名的 `provider/id` 与可读原因（其余触发路径不传，走 `degradeLine`） */
-			unavailable?: { ref: string; text: string };
-		},
+		event: DegradeEvent,
 		now: number,
 		baseState: StateFile,
 	): { entry: DegradeEntry; changed: boolean } {
-		const applied = ports.upsert(
-			model.stateKey,
-			{ level: info.level, until: info.until, reason: info.reason, at: now },
-			now,
-		);
+		const applied = ports.upsert(model.stateKey, { level: event.level, until: event.until, reason: stateReason(event), at: now }, now);
 		const entry = applied.entry;
-		const to = refText(model.chain[clampLevel(entry.level, model.chain.length)]);
-		const errorMessage = info.errorMessage.slice(0, MAX_ERROR_STORE_CHARS);
-
 		if (applied.changed) {
-			const unavailable = info.unavailable;
-			ports.notify(
-				unavailable
-					? unavailableLine({
-						ref: unavailable.ref,
-						reason: unavailable.text,
-						level: entry.level,
-						to,
-						until: entry.until,
-						writeFailed: !!applied.writeError,
-					})
-					: degradeLine({
-						trigger: info.trigger,
-						provider: info.from,
-						reason: entry.reason,
-						level: entry.level,
-						to,
-						until: entry.until,
-						writeFailed: !!applied.writeError,
-					}),
-				NOTIFY_KIND.WARNING,
+			const data = degradeEntry(
+				model.stateKey,
+				event,
+				{ level: entry.level, until: entry.until, to: refText(model.chain[clampLevel(entry.level, model.chain.length)]) },
 			);
-			ports.append(
-				unavailable
-					? {
-						kind: ENTRY_KIND.UNAVAILABLE,
-						provider: model.stateKey,
-						from: info.from,
-						ref: unavailable.ref,
-						level: entry.level,
-						to,
-						until: entry.until,
-						reason: unavailable.text,
-						trigger: info.trigger,
-						errorMessage,
-					}
-					: {
-						kind: ENTRY_KIND.DEGRADE,
-						provider: model.stateKey,
-						from: info.from,
-						level: entry.level,
-						to,
-						until: entry.until,
-						reason: entry.reason,
-						trigger: info.trigger,
-						errorMessage,
-					},
-			);
+			ports.notify(degradeNotice(data, !!applied.writeError), NOTIFY_KIND.WARNING);
+			ports.append(data);
 		}
 		refreshStatus(now, withEntry(baseState, model.stateKey, entry));
 		return { entry, changed: applied.changed };
@@ -285,13 +239,14 @@ export function createRouter<M extends PhysicalModel, TLevel extends string>(
 		return applyDegrade(
 			model,
 			{
+				kind: "degrade",
 				// 受限的是失败模型所属 provider：档位 ≥ 1 时它不是状态键，必须按失败模型反查
 				from: model.chain[failedLevel]?.provider ?? model.stateKey,
-				level: next,
-				until: degradeUntil(failure.errorText, now),
+				trigger: failure.trigger,
 				reason: hit.source,
 				errorMessage: failure.errorText,
-				trigger: failure.trigger,
+				level: next,
+				until: degradeUntil(failure.errorText, now),
 			},
 			now,
 			baseState,
@@ -308,13 +263,12 @@ export function createRouter<M extends PhysicalModel, TLevel extends string>(
 			if (!resolved.has(key)) resolved.set(key, ports.resolve(ref));
 			return resolved.get(key);
 		};
-		const primaryOrCatalog = (): M | undefined => {
-			const resolvedModel = resolveOnce(primaryRef);
-			if (resolvedModel) return resolvedModel;
-			const key = refText(primaryRef);
-			if (!catalogCache.has(key)) catalogCache.set(key, ports.catalog(primaryRef));
+		const catalogOnce = (ref: ModelRef): M | undefined => {
+			const key = refText(ref);
+			if (!catalogCache.has(key)) catalogCache.set(key, ports.catalog(ref));
 			return catalogCache.get(key);
 		};
+		const primaryOrCatalog = (): M | undefined => resolveOnce(primaryRef) ?? catalogOnce(primaryRef);
 
 		try {
 			const now = ports.now();
@@ -323,22 +277,21 @@ export function createRouter<M extends PhysicalModel, TLevel extends string>(
 			const failedRef = refOf(request.failed?.model);
 			/** 本次请求内累积的状态快照（A / A2 写入后合成，页脚与后续推进共用） */
 			let snapshot = state;
+			/** 推进档位：把生效条目合进快照并返回钳制后的档位（A 与 A2 共用）。 */
+			const commit = (entry: DegradeEntry): number => {
+				snapshot = withEntry(snapshot, model.stateKey, entry);
+				return clampLevel(entry.level, model.chain.length);
+			};
 
 			/** 不可用原因：目录里查不到 = 模型不存在（多半是拼写/大小写）；目录里有但无凭证 = 未配置凭证。 */
-			const unavailableReasonOf = (ref: ModelRef): string => {
-				const key = refText(ref);
-				if (!catalogCache.has(key)) catalogCache.set(key, ports.catalog(ref));
-				return catalogCache.get(key) ? MESSAGES.unavailableReasonNoAuth : MESSAGES.unavailableReasonMissing;
-			};
+			const unavailableReasonOf = (ref: ModelRef): UnavailableReason =>
+				catalogOnce(ref) ? UNAVAILABLE_REASON.NOAUTH : UNAVAILABLE_REASON.MISSING;
 
 			// A. 额度类错误 → 推进链路（retry 快路径）
 			const errorText = request.reason === "retry" ? request.failed?.message?.errorMessage : undefined;
 			if (errorText) {
 				const entry = applyFailure(model, { errorText, failedRef, trigger: DEGRADE_TRIGGER.RETRY }, { state, now });
-				if (entry) {
-					level = clampLevel(entry.level, model.chain.length);
-					snapshot = withEntry(snapshot, model.stateKey, entry);
-				}
+				if (entry) level = commit(entry);
 			}
 
 			// A2. 当前档位模型不可用（不存在 / 未配置凭证）→ 逐档推进到下一个可用档位
@@ -356,23 +309,19 @@ export function createRouter<M extends PhysicalModel, TLevel extends string>(
 					}
 				}
 				if (!ahead) break;
-				const reason = unavailableReasonOf(ref);
 				const entry = applyDegrade(
 					model,
 					{
-						from: ref.provider,
+						kind: "unavailable",
+						ref: refText(ref),
+						reason: unavailableReasonOf(ref),
 						level: level + 1,
 						until: now + clampDegradeMs(cfg.defaultDegradeMs, cfg.maxDegradeMs),
-						reason: DEGRADE_REASON.UNAVAILABLE,
-						errorMessage: unavailableDetailText({ ref: refText(ref), reason }),
-						trigger: DEGRADE_TRIGGER.UNAVAILABLE,
-						unavailable: { ref: refText(ref), text: reason },
 					},
 					now,
 					snapshot,
 				).entry;
-				const next = clampLevel(entry.level, model.chain.length);
-				snapshot = withEntry(snapshot, model.stateKey, entry);
+				const next = commit(entry);
 				if (next <= level) break; // 盘上条目未前进（无后备 / 已到链尾）→ 停
 				level = next;
 			}
@@ -434,7 +383,7 @@ export function createRouter<M extends PhysicalModel, TLevel extends string>(
 				ports.notify(recoverNotice(provider), NOTIFY_KIND.INFO);
 				ports.append({ kind: ENTRY_KIND.RECOVER, provider });
 			}
-			snapshot = { ...state, degraded: { ...state.degraded, [provider]: applied.entry } };
+			snapshot = withEntry(state, provider, applied.entry);
 		}
 
 		refreshStatus(now, snapshot);
@@ -453,29 +402,16 @@ export function createRouter<M extends PhysicalModel, TLevel extends string>(
 		});
 	}
 
-	function manualDegrade(model: LoadedModel, durationMs?: number): { text: string; kind: NotifyKind } {
+	function manualDegrade(model: LoadedModel, durationMs?: number): { text?: string; kind: NotifyKind } {
 		const ref = `${cfg.virtualProvider}/${model.config.id}`;
 		if (model.chain.length < 2) return { text: MESSAGES.noSpareChain(ref), kind: NOTIFY_KIND.WARNING };
 
 		const now = ports.now();
 		const state = ports.readState();
 		const ms = clampDegradeMs(durationMs ?? cfg.defaultDegradeMs, cfg.maxDegradeMs);
-		const { entry, changed } = applyDegrade(
-			model,
-			{
-				// 手动降级只有 level 0 → 1：受限方即状态键所属 provider
-				from: model.stateKey,
-				level: 1,
-				until: now + ms,
-				reason: DEGRADE_REASON.MANUAL,
-				errorMessage: MANUAL_DEGRADE_NOTE,
-				trigger: DEGRADE_TRIGGER.MANUAL,
-			},
-			now,
-			state,
-		);
+		const { entry, changed } = applyDegrade(model, { kind: "manual", level: 1, until: now + ms }, now, state);
 		// 状态真的变了 → ⚠ 通知 + 转录条目已把结果说清，命令不再重复回显
-		if (changed) return { text: "", kind: NOTIFY_KIND.INFO };
+		if (changed) return { kind: NOTIFY_KIND.INFO };
 		// 没变化 = 盘上已有更深的活跃档位（单调合并保留它）→ 如实回显实际生效的档位与时间
 		const current = model.chain[clampLevel(entry.level, model.chain.length)];
 		return {

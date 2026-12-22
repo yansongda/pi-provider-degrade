@@ -15,8 +15,7 @@ export const EXTENSION_NAME = "provider-degrade";
 /** 页脚常驻状态的键（`ctx.ui.setStatus` 的第一个参数）。 */
 export const STATUS_KEY = EXTENSION_NAME;
 /** 转录条目类型（`pi.appendEntry` / `registerEntryRenderer` 的 customType）。 */
-export const ENTRY_TYPE = EXTENSION_NAME;
-export const COMMAND_NAME = "provider-degrade";
+export const ENTRY_TYPE = EXTENSION_NAME;export const COMMAND_NAME = "provider-degrade";
 export const COMMAND_USAGE = `/${COMMAND_NAME} [status | degrade [时长] | reset | reload]`;
 /** 用户文案里的来源前缀（包名；转录条目与「未启用」提示共用）。 */
 export const CHAIN_PREFIX = "[pi-provider-degrade]";
@@ -57,13 +56,13 @@ export const DEGRADE_REASON = {
 	UNAVAILABLE: "unavailable",
 } as const;
 
-/** 触发路径（转录条目 `trigger`）：区分「谁触发」这次降级。 */
+/**
+ * 额度类错误的触发路径（转录条目 `trigger`，仅落盘留痕）：`retry` 快路径与 `agent_before_settle` 兜底路径。
+ * 手动降级与链路项不可用由条目种类（`ENTRY_KIND.MANUAL` / `ENTRY_KIND.UNAVAILABLE`）表达，不混入这里。
+ */
 export const DEGRADE_TRIGGER = {
 	RETRY: "retry",
 	SETTLE: "settle",
-	MANUAL: "manual",
-	/** 路由探活发现当前档位模型不可用（不存在 / 未配置凭证）。 */
-	UNAVAILABLE: "unavailable",
 } as const;
 
 export type DegradeTrigger = (typeof DEGRADE_TRIGGER)[keyof typeof DEGRADE_TRIGGER];
@@ -71,12 +70,24 @@ export type DegradeTrigger = (typeof DEGRADE_TRIGGER)[keyof typeof DEGRADE_TRIGG
 export const NOTIFY_KIND = { INFO: "info", WARNING: "warning", ERROR: "error" } as const;
 export type NotifyKind = (typeof NOTIFY_KIND)[keyof typeof NOTIFY_KIND];
 
+/** 转录条目种类（`RouteEntryData.kind`）：即事件本身，渲染层据此选模板。 */
 export const ENTRY_KIND = {
 	DEGRADE: "degrade",
+	/** 手动 `/provider-degrade degrade`：没有错误原文，也没有受限方以外的信息。 */
+	MANUAL: "manual",
 	RECOVER: "recover",
 	ERROR: "error",
 	UNAVAILABLE: "unavailable",
 } as const;
+
+/** 链路项不可用的原因（转录条目 `unavailable.reason`，由渲染层映射成文案）。 */
+export const UNAVAILABLE_REASON = {
+	/** 目录里查不到（多半是拼写/大小写） */
+	MISSING: "missing",
+	/** 目录里有但未配置凭证 */
+	NOAUTH: "noauth",
+} as const;
+export type UnavailableReason = (typeof UNAVAILABLE_REASON)[keyof typeof UNAVAILABLE_REASON];
 
 /** TUI 主题色名（渲染层用）。 */
 export const THEME_COLOR = {
@@ -150,8 +161,6 @@ export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhig
 export const MAX_ERROR_STORE_CHARS = 2000;
 /** 转录条目展开时展示的错误原文上限。 */
 export const MAX_ERROR_DISPLAY_CHARS = 600;
-/** 手动 `/provider-degrade degrade` 写入转录条目的错误原文占位。 */
-export const MANUAL_DEGRADE_NOTE = "手动 /provider-degrade degrade";
 
 // ---------------------------------------------------------------------------
 // 用户文案模板（一句话 = 一个模板）

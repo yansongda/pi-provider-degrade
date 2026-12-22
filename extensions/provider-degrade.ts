@@ -18,7 +18,7 @@
 import type { ExtensionAPI, ExtensionContext, VirtualModelDefinition } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { completeCommandArgs, parseCommandArgs } from "../src/command.ts";
-import { type LoadedConfig, type LoadedModel, loadConfig } from "../src/config.ts";
+import { type LoadedConfig, type LoadedModel, loadConfig, modelOf } from "../src/config.ts";
 import {
 	COMMAND_COMPLETIONS, COMMAND_NAME, DEGRADE_TRIGGER, ENTRY_TYPE, MESSAGES, NOTIFY_KIND, STATUS_KEY,
 	THEME_COLOR, THINKING_LEVELS, VIRTUAL_MODEL_API, type NotifyKind,
@@ -63,8 +63,6 @@ function notifyUi(ctx: ExtensionContext, message: string, kind: NotifyKind): voi
 /** 装配层运行时：`createRuntime` 产出，供各 `register*` 共用（不含策略，只有适配与索引）。 */
 interface Runtime {
 	readonly cfg: LoadedConfig;
-	readonly models: readonly LoadedModel[];
-	readonly byId: ReadonlyMap<string, LoadedModel>;
 	/** `message_end` 只需判断 provider 是否属于任一链路的成员（含后备），预先建 Set 避免每轮线性扫描。 */
 	readonly chainProviders: ReadonlySet<string>;
 	/** 每次按当前 `ctx` 现建 router（router 无状态，档位一律现读状态文件）。 */
@@ -72,9 +70,7 @@ interface Runtime {
 }
 
 function createRuntime(pi: ExtensionAPI, cfg: LoadedConfig): Runtime {
-	const models = cfg.models;
-	const byId = new Map(models.map((m) => [m.config.id, m] as const));
-	const chainProviders = new Set(models.flatMap((m) => m.chain.map((ref) => ref.provider)));
+	const chainProviders = new Set(cfg.models.flatMap((m) => m.chain.map((ref) => ref.provider)));
 	/**
 	 * 页脚文案去重：内容未变则不重复调用 `ctx.ui.setStatus`（避免每轮响应重绘）。
 	 * 跨 session 共享是有意设计（同一进程内页脚内容一致，无需重绘）。
@@ -138,8 +134,6 @@ function createRuntime(pi: ExtensionAPI, cfg: LoadedConfig): Runtime {
 
 	return {
 		cfg,
-		models,
-		byId,
 		chainProviders,
 		routerFor: (ctx) => createRouter<RegistryModel, ThinkingLevel>(cfg, portsFor(ctx)),
 	};
@@ -198,15 +192,15 @@ function registerCommand(pi: ExtensionAPI, mode: CommandMode): void {
 
 			const selection = ctx.model;
 			const selected =
-				selection && selection.provider === runtime.cfg.virtualProvider ? runtime.byId.get(selection.id) : undefined;
-			const target: LoadedModel | undefined = selected ?? runtime.models[0];
+				selection && selection.provider === runtime.cfg.virtualProvider ? modelOf(runtime.cfg, selection.id) : undefined;
+			const target: LoadedModel | undefined = selected ?? runtime.cfg.models[0];
 			if (!target) {
 				notifyUi(ctx, MESSAGES.noVirtualModel, NOTIFY_KIND.ERROR);
 				return;
 			}
 
 			const router = runtime.routerFor(ctx);
-			let outcome: { text: string; kind: NotifyKind };
+			let outcome: { text?: string; kind: NotifyKind };
 			if (parsed.action === "reset") {
 				outcome = router.reset(target);
 			} else if (parsed.action === "degrade") {
@@ -218,15 +212,15 @@ function registerCommand(pi: ExtensionAPI, mode: CommandMode): void {
 					kind: NOTIFY_KIND.INFO,
 				};
 			}
-			// 手动降级的成功反馈由降级通知承担 → 回显可能为空，不弹空提示（status 的空行分隔不受影响）
-			if (outcome.text.trim()) notifyUi(ctx, outcome.text, outcome.kind);
+			// 手动降级的成功反馈由降级通知承担 → 没有回显时不弹提示
+			if (outcome.text) notifyUi(ctx, outcome.text, outcome.kind);
 		},
 	});
 }
 
 /** 每个虚拟模型一个注册项：`route()` 每次请求现建 router（策略在 `src/router.ts`）。 */
 function registerVirtualModels(pi: ExtensionAPI, runtime: Runtime): void {
-	for (const model of runtime.models) {
+	for (const model of runtime.cfg.models) {
 		pi.registerVirtualModel({
 			provider: runtime.cfg.virtualProvider,
 			id: model.config.id,
@@ -250,7 +244,7 @@ function registerEvents(pi: ExtensionAPI, runtime: Runtime): void {
 	// 虚拟模型会继续留在 /model 并用旧配置路由。
 	pi.on("session_shutdown", (event) => {
 		if (event.reason !== "reload") return;
-		for (const model of runtime.models) {
+		for (const model of runtime.cfg.models) {
 			try {
 				pi.unregisterVirtualModel(runtime.cfg.virtualProvider, model.config.id);
 			} catch {
@@ -265,7 +259,7 @@ function registerEvents(pi: ExtensionAPI, runtime: Runtime): void {
 
 		const selection = ctx.model;
 		if (!selection || selection.provider !== runtime.cfg.virtualProvider) return;
-		const model = runtime.byId.get(selection.id);
+		const model = modelOf(runtime.cfg, selection.id);
 		if (!model || model.chain.length < 2) return;
 
 		const context = event.context;

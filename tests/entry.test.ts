@@ -532,10 +532,10 @@ test("链路项不可用：chain[0] 拼错（目录查不到）→ 走备用 + �
 	assert.equal(notifications.length, 1);
 	assert.ok(notifications[0]!.message.includes("volcengine/deepseek-v4.1-flash 不可用（模型不存在"), notifications[0]!.message);
 	assert.ok(notifications[0]!.message.includes("① workbuddy/deepseek-v4.1-flash"), notifications[0]!.message);
-	const entry = captured.entries.at(-1) as { kind?: string; ref?: string; trigger?: string } | undefined;
+	const entry = captured.entries.at(-1) as { kind?: string; ref?: string; reason?: string } | undefined;
 	assert.equal(entry?.kind, "unavailable");
 	assert.equal(entry?.ref, "volcengine/deepseek-v4.1-flash");
-	assert.equal(entry?.trigger, "unavailable");
+	assert.equal(entry?.reason, "missing", "条目只存原因代码，文案由渲染层映射");
 	assert.ok(status.at(-1)?.startsWith("① workbuddy/deepseek-v4.1-flash · "), status.at(-1));
 });
 
@@ -631,7 +631,7 @@ test("条目渲染：折叠时用宿主注入的 keyHint 提示展开，旧宿�
 	assert.equal(expanded.includes("展开错误详情"), false, "已展开不加提示");
 });
 
-test("条目渲染：手动降级没有错误原文，不提示展开也不回显占位文本", async () => {
+test("条目渲染：手动降级没有可展开的详情，不提示展开", async () => {
 	const captured = await loadExtension(makeAgentDir({ config: CONFIG }));
 	const renderer = captured.renderer as (
 		entry: { data: unknown },
@@ -641,15 +641,11 @@ test("条目渲染：手动降级没有错误原文，不提示展开也不回�
 	const theme = { bg: (_color: string, text: string) => text, fg: (_color: string, text: string) => text };
 	const keyHint = (binding: string, desc: string) => `${binding}:${desc}`;
 	const data = {
-		kind: "degrade",
+		kind: "manual",
 		provider: "volcengine",
-		from: "volcengine",
 		level: 1,
 		to: "workbuddy/deepseek-v4.1-flash",
 		until: new Date(2026, 9, 28, 23, 59).getTime(),
-		reason: "manual",
-		trigger: "manual",
-		errorMessage: "手动 /provider-degrade degrade",
 	};
 
 	const collapsed = renderer({ data }, { expanded: false, keyHint }, theme).render(200).join("\n");
@@ -657,5 +653,5 @@ test("条目渲染：手动降级没有错误原文，不提示展开也不回�
 	assert.equal(collapsed.includes("展开错误详情"), false, "手动降级不提示展开");
 
 	const expanded = renderer({ data }, { expanded: true, keyHint }, theme).render(200).join("\n");
-	assert.equal(expanded.includes("手动 /provider-degrade degrade"), false, "展开也不回显占位文本");
+	assert.equal(expanded, collapsed, "展开与折叠一致：没有可展开的详情");
 });

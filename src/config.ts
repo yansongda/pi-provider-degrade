@@ -96,6 +96,11 @@ export function defaultStateFile(dir: string = agentDir()): string {
 	return join(dir, STATE_FILE_NAME);
 }
 
+/** 按 id 找虚拟模型：装配层与 router 共用的唯一查找实现（`models[]` 通常只有个位数条目，线性查找即可）。 */
+export function modelOf(cfg: LoadedConfig, id: string): LoadedModel | undefined {
+	return cfg.models.find((model) => model.config.id === id);
+}
+
 function optionalText(value: unknown): string | undefined {
 	const text = typeof value === "string" ? value.trim() : "";
 	return text || undefined;

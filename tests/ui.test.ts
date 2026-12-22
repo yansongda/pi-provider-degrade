@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LoadedModel } from "../src/config.ts";
-import { DEGRADE_REASON, DEGRADE_TRIGGER, ENTRY_KIND, ENTRY_PREFIX, MANUAL_DEGRADE_NOTE, MESSAGES } from "../src/constants.ts";
+import { DEGRADE_REASON, DEGRADE_TRIGGER, ENTRY_KIND, ENTRY_PREFIX, MESSAGES, UNAVAILABLE_REASON } from "../src/constants.ts";
 import { formatClock } from "../src/degrade.ts";
 import type { DegradeEntry } from "../src/state.ts";
 import {
 	commandStatusHeader,
-	degradeLine,
 	deeperLevelKeptLine,
+	degradeNotice,
 	describeModel,
 	entryErrorDetail,
 	entryErrorText,
@@ -20,7 +20,7 @@ import {
 	recoverNotice,
 	renderStatusLines,
 	unavailableDetailText,
-	unavailableLine,
+	unavailableReasonText,
 } from "../src/ui.ts";
 
 const UNTIL = new Date(2026, 9, 28, 23, 59).getTime();
@@ -54,66 +54,31 @@ test("levelBadge：0–9 用圈码，≥10 直接数字，异常值回落 0", ()
 	assert.equal(levelBadge(1.9), "①", "非整数取整");
 });
 
-test("degradeLine：notify 与转录条目共用同一句，writeFailed 才追加说明", () => {
+test("degradeNotice：额度降级 notify 与转录条目共用同一句，writeFailed 才追加说明", () => {
 	const shared = `⚠ volcengine 额度受限（AccountQuotaExceeded）→ ① workbuddy/deepseek-v4.1-flash · ${UNTIL_TEXT} 恢复`;
-	assert.equal(
-		degradeLine({
-			trigger: DEGRADE_TRIGGER.RETRY,
-			provider: "volcengine",
-			reason: "AccountQuotaExceeded",
-			level: 1,
-			to: "workbuddy/deepseek-v4.1-flash",
-			until: UNTIL,
-		}),
-		shared,
-		"不传 writeFailed = 转录条目文案",
-	);
-	assert.equal(
-		degradeLine({
-			trigger: DEGRADE_TRIGGER.RETRY,
-			provider: "volcengine",
-			reason: "AccountQuotaExceeded",
-			level: 1,
-			to: "workbuddy/deepseek-v4.1-flash",
-			until: UNTIL,
-			writeFailed: false,
-		}),
-		shared,
-		"显式 false 与 notify 逐字一致",
-	);
-	const failed = degradeLine({
-		trigger: DEGRADE_TRIGGER.SETTLE,
+	const data = {
+		kind: ENTRY_KIND.DEGRADE,
 		provider: "volcengine",
-		reason: "quota",
+		from: "volcengine",
 		level: 1,
-		to: "workbuddy/x",
+		to: "workbuddy/deepseek-v4.1-flash",
 		until: UNTIL,
-		writeFailed: true,
-	});
-	assert.equal(failed, `⚠ volcengine 额度受限（quota）→ ① workbuddy/x · ${UNTIL_TEXT} 恢复；状态写入失败，仅本进程生效`);
+		reason: "AccountQuotaExceeded",
+		trigger: DEGRADE_TRIGGER.RETRY,
+		errorMessage: "detail",
+	} as const;
+	assert.equal(degradeNotice(data), shared, "不传 writeFailed = 转录条目文案");
+	assert.equal(degradeNotice(data, false), shared, "显式 false 与 notify 逐字一致");
+	assert.equal(
+		degradeNotice({ ...data, reason: "quota", to: "workbuddy/x", trigger: DEGRADE_TRIGGER.SETTLE }, true),
+		`⚠ volcengine 额度受限（quota）→ ① workbuddy/x · ${UNTIL_TEXT} 恢复；状态写入失败，仅本进程生效`,
+	);
 
-	// 手动降级（/provider-degrade degrade）：不再套用「额度受限（manual）」，换用专用句子
-	const manual = degradeLine({
-		trigger: DEGRADE_TRIGGER.MANUAL,
-		provider: "volcengine",
-		reason: "manual",
-		level: 1,
-		to: "workbuddy/x",
-		until: UNTIL,
-	});
-	assert.equal(manual, `⚠ 手动降级 volcengine → ① workbuddy/x · ${UNTIL_TEXT} 恢复`);
-	assert.equal(manual.includes("额度受限"), false);
-	assert.ok(
-		degradeLine({
-			trigger: DEGRADE_TRIGGER.MANUAL,
-			provider: "volcengine",
-			reason: "manual",
-			level: 1,
-			to: "workbuddy/x",
-			until: UNTIL,
-			writeFailed: true,
-		}).endsWith("；状态写入失败，仅本进程生效"),
-	);
+	// 手动降级（/provider-degrade degrade）：不套用「额度受限」，换用专用句子
+	const manual = { kind: ENTRY_KIND.MANUAL, provider: "volcengine", level: 1, to: "workbuddy/x", until: UNTIL } as const;
+	assert.equal(degradeNotice(manual), `⚠ 手动降级 volcengine → ① workbuddy/x · ${UNTIL_TEXT} 恢复`);
+	assert.equal(degradeNotice(manual).includes("额度受限"), false);
+	assert.ok(degradeNotice(manual, true).endsWith("；状态写入失败，仅本进程生效"));
 });
 
 test("footer：档位徽标 + 目标；降级追加恢复方与最早恢复时间", () => {
@@ -127,13 +92,16 @@ test("footer：档位徽标 + 目标；降级追加恢复方与最早恢复时�
 test("entry 文案：来源前缀统一为 [pi-provider-degrade]，恢复与路由异常回到 ⓪", () => {
 	assert.equal(ENTRY_PREFIX, "[pi-provider-degrade]");
 	assert.ok(
-		degradeLine({
-			trigger: DEGRADE_TRIGGER.RETRY,
-			provider: "workbuddy",
-			reason: "AccountQuotaExceeded",
+		degradeNotice({
+			kind: ENTRY_KIND.DEGRADE,
+			provider: "volcengine",
+			from: "workbuddy",
 			level: 2,
 			to: "glm/x",
 			until: UNTIL,
+			reason: "AccountQuotaExceeded",
+			trigger: DEGRADE_TRIGGER.RETRY,
+			errorMessage: "",
 		}).startsWith("⚠ workbuddy 额度受限（AccountQuotaExceeded）→ ② glm/x"),
 		"档位 ≥ 1 时条目显示的必须是受限的那个 provider",
 	);
@@ -162,35 +130,31 @@ test("recoverNotice：notify 与条目共用同一句", () => {
 	assert.equal(recoverNotice("volcengine"), "✓ 已恢复到 ⓪ volcengine");
 });
 
-test("unavailableLine：notify 与条目共用同一句，句首点名不可用的 provider/id", () => {
+test("degradeNotice：不可用条目句首点名 provider/id，原因代码映射成文案", () => {
 	const shared = `⚠ volcengine/deepseek-v4.1-flash 不可用（模型不存在，检查拼写/大小写）→ ① workbuddy/deepseek-v4.1-flash · ${UNTIL_TEXT} 恢复`;
+	const data = {
+		kind: ENTRY_KIND.UNAVAILABLE,
+		provider: "volcengine",
+		ref: "volcengine/deepseek-v4.1-flash",
+		reason: UNAVAILABLE_REASON.MISSING,
+		level: 1,
+		to: "workbuddy/deepseek-v4.1-flash",
+		until: UNTIL,
+	} as const;
+	assert.equal(degradeNotice(data), shared);
 	assert.equal(
-		unavailableLine({
-			ref: "volcengine/deepseek-v4.1-flash",
-			reason: MESSAGES.unavailableReasonMissing,
-			level: 1,
-			to: "workbuddy/deepseek-v4.1-flash",
-			until: UNTIL,
-		}),
-		shared,
-	);
-	assert.equal(
-		unavailableLine({
-			ref: "volcengine/deepseek-v4.1-flash",
-			reason: MESSAGES.unavailableReasonNoAuth,
-			level: 1,
-			to: "workbuddy/deepseek-v4.1-flash",
-			until: UNTIL,
-			writeFailed: true,
-		}),
+		degradeNotice({ ...data, reason: UNAVAILABLE_REASON.NOAUTH }, true),
 		`⚠ volcengine/deepseek-v4.1-flash 不可用（未配置凭证）→ ① workbuddy/deepseek-v4.1-flash · ${UNTIL_TEXT} 恢复；状态写入失败，仅本进程生效`,
 	);
 });
 
-test("unavailableDetailText：展开后的不可用项清单", () => {
+test("unavailableReasonText / unavailableDetailText：原因代码 → 文案与展开后的清单", () => {
+	assert.equal(unavailableReasonText(UNAVAILABLE_REASON.MISSING), MESSAGES.unavailableReasonMissing);
+	assert.equal(unavailableReasonText(UNAVAILABLE_REASON.NOAUTH), MESSAGES.unavailableReasonNoAuth);
+	assert.equal(unavailableDetailText({ ref: "baidu/X", reason: UNAVAILABLE_REASON.NOAUTH }), "不可用项: baidu/X（未配置凭证）");
 	assert.equal(
-		unavailableDetailText({ ref: "baidu/X", reason: MESSAGES.unavailableReasonNoAuth }),
-		"不可用项: baidu/X（未配置凭证）",
+		unavailableDetailText({ ref: "baidu/X", reason: UNAVAILABLE_REASON.MISSING }),
+		"不可用项: baidu/X（模型不存在，检查拼写/大小写）",
 	);
 });
 
@@ -283,13 +247,16 @@ test("renderStatusLines：头部 + 活跃/过期状态 + 未知子命令（纯�
 
 test("ui 模块只做格式化：输出不含 undefined/NaN", () => {
 	const text = [
-		degradeLine({ trigger: DEGRADE_TRIGGER.RETRY, provider: "k", reason: "c", level: 2, to: "t", until: UNTIL, writeFailed: false }),
-		degradeLine({ trigger: DEGRADE_TRIGGER.MANUAL, provider: "k", reason: "manual", level: 2, to: "t", until: UNTIL }),
+		degradeNotice(
+			{ kind: ENTRY_KIND.DEGRADE, provider: "k", from: "k", level: 2, to: "t", until: UNTIL, reason: "c", trigger: DEGRADE_TRIGGER.RETRY, errorMessage: "e" },
+			true,
+		),
+		degradeNotice({ kind: ENTRY_KIND.MANUAL, provider: "k", level: 2, to: "t", until: UNTIL }),
 		footerActive("t"),
 		footerDegraded({ level: 2, target: "t", provider: "k", until: UNTIL }),
 		recoverNotice("p"),
-		unavailableLine({ ref: "p/x", reason: MESSAGES.unavailableReasonMissing, level: 2, to: "t", until: UNTIL, writeFailed: false }),
-		unavailableDetailText({ ref: "p/x", reason: MESSAGES.unavailableReasonNoAuth }),
+		degradeNotice({ kind: ENTRY_KIND.UNAVAILABLE, provider: "k", ref: "p/x", reason: UNAVAILABLE_REASON.MISSING, level: 2, to: "t", until: UNTIL }, true),
+		unavailableDetailText({ ref: "p/x", reason: UNAVAILABLE_REASON.NOAUTH }),
 		reasonText(DEGRADE_REASON.UNAVAILABLE),
 		entryNoDataText(),
 		entryErrorText("p"),
@@ -317,12 +284,7 @@ const DEGRADE_DATA = {
 	errorMessage: "AccountQuotaExceeded: detail",
 } as const;
 
-const MANUAL_DATA = {
-	...DEGRADE_DATA,
-	reason: DEGRADE_REASON.MANUAL,
-	trigger: DEGRADE_TRIGGER.MANUAL,
-	errorMessage: MANUAL_DEGRADE_NOTE,
-} as const;
+const MANUAL_DATA = { kind: ENTRY_KIND.MANUAL, provider: "volcengine", level: 1, to: "workbuddy/deepseek-v4.1-flash", until: UNTIL } as const;
 
 /** 行计划 → 每行纯文本（按色段拼接，等价于装配层着色后的文本）。 */
 function planText(data: Parameters<typeof entryRenderPlan>[0], input: Parameters<typeof entryRenderPlan>[1]): string[] {
@@ -354,14 +316,7 @@ test("entryRenderPlan：错误条目折叠给展开提示，展开给原文且�
 });
 
 test("entryRenderPlan：降级条目与 notify 同句，折叠提示 / 展开原文二选一", () => {
-	const expected = degradeLine({
-		trigger: DEGRADE_TRIGGER.RETRY,
-		provider: "volcengine",
-		reason: "AccountQuotaExceeded",
-		level: 1,
-		to: "workbuddy/deepseek-v4.1-flash",
-		until: UNTIL,
-	});
+	const expected = degradeNotice(DEGRADE_DATA);
 
 	assert.deepEqual(planText(DEGRADE_DATA, { expanded: false, hint: "展开错误详情" }), [
 		`${ENTRY_PREFIX} ${expected}`,
@@ -377,22 +332,13 @@ test("entryRenderPlan：不可用条目与 notify 同句，展开给清单与修
 	const data = {
 		kind: ENTRY_KIND.UNAVAILABLE,
 		provider: "volcengine",
-		from: "volcengine",
 		ref: "volcengine/deepseek-v4.1-flash",
+		reason: UNAVAILABLE_REASON.MISSING,
 		level: 1,
 		to: "workbuddy/deepseek-v4.1-flash",
 		until: UNTIL,
-		reason: MESSAGES.unavailableReasonMissing,
-		trigger: DEGRADE_TRIGGER.UNAVAILABLE,
-		errorMessage: unavailableDetailText({ ref: "volcengine/deepseek-v4.1-flash", reason: MESSAGES.unavailableReasonMissing }),
 	} as const;
-	const expected = unavailableLine({
-		ref: "volcengine/deepseek-v4.1-flash",
-		reason: MESSAGES.unavailableReasonMissing,
-		level: 1,
-		to: "workbuddy/deepseek-v4.1-flash",
-		until: UNTIL,
-	});
+	const expected = degradeNotice(data);
 
 	assert.deepEqual(planText(data, { expanded: false, hint: "展开错误详情" }), [
 		`${ENTRY_PREFIX} ${expected}`,
@@ -405,10 +351,7 @@ test("entryRenderPlan：不可用条目与 notify 同句，展开给清单与修
 	]);
 });
 
-test("entryRenderPlan：手动降级没有错误原文 → 既不回显占位文本也不提示展开", () => {
-	assert.deepEqual(planText(MANUAL_DATA, { expanded: false, hint: "展开错误详情" }), [
-		`${ENTRY_PREFIX} ${degradeLine({ trigger: DEGRADE_TRIGGER.MANUAL, provider: "volcengine", reason: DEGRADE_REASON.MANUAL, level: 1, to: "workbuddy/deepseek-v4.1-flash", until: UNTIL })}`,
-	]);
+test("entryRenderPlan：手动降级没有可展开的详情 → 不提示展开", () => {
+	assert.deepEqual(planText(MANUAL_DATA, { expanded: false, hint: "展开错误详情" }), [`${ENTRY_PREFIX} ${degradeNotice(MANUAL_DATA)}`]);
 	assert.deepEqual(planText(MANUAL_DATA, { expanded: true, hint: "展开错误详情" }), planText(MANUAL_DATA, { expanded: false }));
-	assert.equal(planText(MANUAL_DATA, { expanded: true }).join("").includes(MANUAL_DEGRADE_NOTE), false);
 });

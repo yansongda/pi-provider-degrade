@@ -19,7 +19,7 @@
 ```
 extensions/provider-degrade.ts   装配层：唯一 import 宿主 API / pi-tui 的地方
         │  默认导出只编排：registerEntryRenderer / registerCommand / registerVirtualModels / registerEvents
-        │  createRuntime(pi, cfg) 收拢配置与闭包状态（byId / stateKeys / lastStatus），portsFor 在其中
+        │  createRuntime(pi, cfg) 收拢配置与闭包状态（chainProviders / lastStatus），portsFor 在其中
         │  portsFor(ctx) 把 ctx 适配成 RouterPorts 注入
         ▼
 src/router.ts                  策略层：档位推进 / 路由决策 / 恢复墓碑 / 页脚 / 命令编排（无 pi 依赖）
@@ -28,8 +28,8 @@ src/router.ts                  策略层：档位推进 / 路由决策 / 恢复�
    ├── src/model-ref.ts        纯函数：provider/id 解析与格式化
    ├── src/state.ts            纯 IO：状态文件读/写/合并/剪枝 + 版本校验与快照活跃查询
    ├── src/config.ts           纯函数 + 只读 IO：配置加载与校验
-   ├── src/transcript.ts       纯函数：转录条目契约 + agent_before_settle 的两步查询
-   └── src/ui.ts               纯函数：用户文案组装（选模板 + 汇总/截断 + `/provider-degrade status` 渲染 + 条目行计划 `entryRenderPlan`）
+   ├── src/transcript.ts       纯函数：转录条目契约（按事件种类判别）+ degradeEntry 构造 + agent_before_settle 的两步查询
+   └── src/ui.ts               纯函数：用户文案组装（选模板 degradeNotice + 汇总/截断 + `/provider-degrade status` 渲染 + 条目行计划 `entryRenderPlan`）
 
 src/command.ts                 纯函数：`/provider-degrade` 参数解析（action 归一化 + 时长）+ 子命令补全（`completeCommandArgs`），供装配层使用
 src/constants.ts               叶子模块：机器常量 + MESSAGES 文案模板（不 import 项目内任何模块、不碰 IO）
@@ -64,7 +64,7 @@ A→E 依次执行，前一步给出可用模型就返回：
 | 段 | 条件 | 行为 |
 |---|---|---|
 | A | `reason === "retry"` 且带 `failed.message.errorMessage` | `applyFailure(trigger: "retry")`：命中额度类关键词才**推进档位**（见 4） |
-| A2 | 当前档位模型不可用（不存在 / 未配置凭证） | 逐档推进到下一个可用档位：每跳一档 `applyDegrade(trigger: "unavailable", reason: "unavailable")` 一次（各一条提示 + 转录条目，窗口用 `defaultDegradeMs`）；链路里（当前档位及之后）一个可用模型都没有时不写状态 |
+| A2 | 当前档位模型不可用（不存在 / 未配置凭证） | 逐档推进到下一个可用档位：每跳一档 `applyDegrade({ kind: "unavailable" })` 一次（状态 `reason: "unavailable"`；各一条提示 + 转录条目，窗口用 `defaultDegradeMs`）；链路里（当前档位及之后）一个可用模型都没有时不写状态 |
 | B | `retry` 且失败模型 == 当前档位且可用 | 复用同档位 + 沿用失败请求的思考档位（`keepThinkingLevel`，保 prompt cache 与思考签名） |
 | C | `continuation` 且上一成功响应 == 当前档位且可用 | 沿用同档位与上一思考档位 |
 | D | 其余情况 | 从当前档位向链尾找第一个**有凭证**的模型；找不到再向前兜底 |
@@ -114,7 +114,7 @@ A→E 依次执行，前一步给出可用模型就返回：
 
 ## 4. 降级语义不变量
 
-1. **只有额度类错误与链路项不可用才推进档位**：额度判定是「错误文本按配置 pattern 做忽略大小写的子串匹配」，429 瞬时限流 / 5xx / 网络错误不干预，交回 Pi 自身重试；链路项不可用（`ports.resolve` 探测失败）同样推进，但走 `trigger/reason = "unavailable"` 且窗口固定用 `defaultDegradeMs`。
+1. **只有额度类错误与链路项不可用才推进档位**：额度判定是「错误文本按配置 pattern 做忽略大小写的子串匹配」，429 瞬时限流 / 5xx / 网络错误不干预，交回 Pi 自身重试；链路项不可用（`ports.resolve` 探测失败）同样推进，但状态 `reason = "unavailable"`、条目 `kind: "unavailable"`，窗口固定用 `defaultDegradeMs`。
 2. 推进不得停在失败模型上：`next = clampLevel(max(当前档位, 失败模型下标 + 1), 链路长度)`；`next <= 当前档位` 表示已无后备，不推进。
 3. `settle` 兜底只接管「失败者就是当前档位」的情形（因为它要剔除那条失败消息）。
 4. 档位越界一律钳制：`clampLevel` 对非有限值按 0、越界钳到 `[0, chain.length - 1]` —— 状态文件可能被外部改写，每个读取点都用它兜底。
@@ -157,7 +157,7 @@ A→E 依次执行，前一步给出可用模型就返回：
 | 档位与输入声明 | 未声明 `input` 时**不下发**该字段（保持宿主默认 text+image）；未声明 `thinkingLevels` 时装配层传入全部档位 | 归一化在 `src/config.ts` 完成 |
 | 事件 | `agent_before_settle`（可返回 `{ entries, continue }`）、`message_end`、`model_select`、`session_start`、`session_shutdown` | 事件里的消息与 entry 用结构化泛型描述，`src/transcript.ts` 因此不依赖 pi 类型；`session_shutdown` 只做 reload 清理 |
 | 命令 | `pi.registerCommand("provider-degrade", { description, getArgumentCompletions, handler })`；`reload` 先判 `ctx.isIdle()` 再 `ctx.reload()` | 子命令补全由 `COMMAND_COMPLETIONS` 提供；1.10 起 `ctx.reload()` 在流式/压缩中会抛错，忙碌时给中文提示、异常也兜住 |
-| 转录条目 | `pi.appendEntry(ENTRY_TYPE, data)` + `pi.registerEntryRenderer(ENTRY_TYPE, renderer)` | 条目**不进模型上下文**，只做可见解释 |
+| 转录条目 | `pi.appendEntry(ENTRY_TYPE, data)` + `pi.registerEntryRenderer(ENTRY_TYPE, renderer)` | 条目**不进模型上下文**，只做可见解释；按事件种类判别（`degrade` / `manual` / `unavailable` / `recover` / `error`），每种只带自己需要的字段；降级类条目由 `degradeEntry` 构造、`degradeNotice` 出文案，notify 与条目因此同句 |
 | UI | `ctx.ui.notify(message, kind)` / `ctx.ui.setStatus(key, text)` | 先判 `ctx.hasUI`；页脚经 `lastStatus` 去重（内容未变不重绘）；UI 调用失败不影响路由 |
 | 模型注册表 | `ctx.modelRegistry.find(provider, id)` + 排除虚拟模型（`api === "pi-virtual"`）+ `hasConfiguredAuth(model)` | 全部通过才可派发 |
 | 转录条目渲染 | `pi.registerEntryRenderer(ENTRY_TYPE, (entry, options, theme) => ...)` | 行计划（前缀 / 文案 / 语义色 / 折叠与展开判定）由 `src/ui.ts` 的 `entryRenderPlan` 产出，装配层只做 `TONE_COLOR` 映射与 `Box`/`Text` 装箱；`hint` 传 `options.keyHint?.("app.tools.expand", ...)` 的结果（旧宿主不传该函数则不提示，是否渲染由 `entryRenderPlan` 按 `expanded` 决定） |

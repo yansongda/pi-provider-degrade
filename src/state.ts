@@ -17,7 +17,7 @@ export interface DegradeEntry {
 	level: number;
 	/** 降级截止时间戳（ms） */
 	until: number;
-	/** 降级原因（pattern 原文、`manual`、`recovered` 等） */
+	/** 降级原因（命中的 pattern 原文，或内部原因 `manual` / `unavailable` / `recovered`） */
 	reason: string;
 	/** 写入时间戳（ms） */
 	at: number;

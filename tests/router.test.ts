@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LoadedConfig, LoadedModel } from "../src/config.ts";
-import { DEGRADE_REASON, DEGRADE_TRIGGER, ENTRY_KIND, NOTIFY_KIND, type NotifyKind } from "../src/constants.ts";
+import { DEGRADE_REASON, DEGRADE_TRIGGER, ENTRY_KIND, NOTIFY_KIND, UNAVAILABLE_REASON, type NotifyKind } from "../src/constants.ts";
 import { compileDegradePatterns, compileResetPattern, formatClock } from "../src/degrade.ts";
 import { parseRef, refText, type ModelRef } from "../src/model-ref.ts";
 import { createRouter, type PhysicalModel, type Router, type RouterPorts } from "../src/router.ts";
@@ -238,13 +238,10 @@ test("A2 链路项不可用：chain[0] 不在目录 → 逐档写状态 + 提示
 	const entry = h.entries[0];
 	assert.equal(entry?.kind, ENTRY_KIND.UNAVAILABLE);
 	if (entry?.kind !== ENTRY_KIND.UNAVAILABLE) return;
-	assert.equal(entry.trigger, DEGRADE_TRIGGER.UNAVAILABLE);
 	assert.equal(entry.provider, "volcengine", "状态键仍是 chain[0] 的 provider");
-	assert.equal(entry.from, "volcengine");
 	assert.equal(entry.ref, "volcengine/deepseek-v4.1-flash");
 	assert.equal(entry.to, "workbuddy/deepseek-v4.1-flash");
-	assert.equal(entry.reason, "模型不存在，检查拼写/大小写");
-	assert.ok(entry.errorMessage.includes("不可用项: volcengine/deepseek-v4.1-flash"), entry.errorMessage);
+	assert.equal(entry.reason, UNAVAILABLE_REASON.MISSING, "条目只存原因代码，文案由渲染层映射");
 	assert.ok(h.statuses.at(-1)?.startsWith("① workbuddy/deepseek-v4.1-flash · "), h.statuses.at(-1));
 	assert.ok(h.statuses.at(-1)?.includes("volcengine"), h.statuses.at(-1));
 });
@@ -541,16 +538,15 @@ test("状态文件写入失败：提示里带上「仅本进程生效」，但�
 test("manualDegrade：写入 level=1 / reason=manual，回显留给降级通知", () => {
 	const h = makeHarness();
 	const outcome = h.router.manualDegrade(h.models[0]!, 1_800_000);
-	assert.equal(outcome.text, "", "状态已变化 → 不再重复回显（⚠ 通知已说明）");
+	assert.equal(outcome.text, undefined, "状态已变化 → 不再重复回显（⚠ 通知已说明）");
 	assert.equal(outcome.kind, NOTIFY_KIND.INFO);
 	assert.equal(h.state.degraded.volcengine?.level, 1);
 	assert.equal(h.state.degraded.volcengine?.reason, DEGRADE_REASON.MANUAL);
 	assert.equal(h.state.degraded.volcengine?.until, NOW + 1_800_000);
 	const entry = h.entries.at(-1);
-	assert.equal(entry?.kind, ENTRY_KIND.DEGRADE);
-	if (entry?.kind !== ENTRY_KIND.DEGRADE) return;
-	assert.equal(entry.trigger, DEGRADE_TRIGGER.MANUAL);
-	assert.equal(entry.from, "volcengine", "手动降级的受限方 = 状态键所属 provider");
+	assert.equal(entry?.kind, ENTRY_KIND.MANUAL);
+	if (entry?.kind !== ENTRY_KIND.MANUAL) return;
+	assert.equal(entry.provider, "volcengine", "手动降级的受限方 = 状态键所属 provider");
 	assert.equal(
 		h.notifications.at(-1)?.message.includes("⚠ 手动降级 volcengine → ① workbuddy/deepseek-v4.1-flash"),
 		true,
@@ -561,7 +557,7 @@ test("manualDegrade：写入 level=1 / reason=manual，回显留给降级通知"
 test("manualDegrade：未配置后备链路时只返回提示，不写状态", () => {
 	const h = makeHarness({ chain: ["volcengine/a"] });
 	const outcome = h.router.manualDegrade(h.models[0]!, 1_800_000);
-	assert.ok(outcome.text.includes("未配置后备链路"));
+	assert.ok(outcome.text?.includes("未配置后备链路"));
 	assert.equal(outcome.kind, NOTIFY_KIND.WARNING, "无后备 → warning");
 	assert.equal(h.calls.upserts, 0);
 });
@@ -579,17 +575,17 @@ test("manualDegrade：盘上已有更深的活跃档位 → 保持它并如实�
 		state: { volcengine: { level: 2, until: activeUntil, reason: "AccountQuotaExceeded", at: NOW } },
 	});
 	const outcome = h.router.manualDegrade(h.models[0]!, 1_800_000);
-	assert.ok(outcome.text.includes("保持 ② glm/a"), outcome.text);
+	assert.ok(outcome.text?.includes("保持 ② glm/a"), outcome.text);
 	assert.equal(h.state.degraded.volcengine?.level, 2);
 	assert.equal(h.state.degraded.volcengine?.until, activeUntil, "不覆盖盘上更深的档位与恢复时间");
 });
 
 test("manualDegrade：盘上已有完全相同条目 → 回显实际档位（不再静默）", () => {
 	const h = makeHarness();
-	assert.equal(h.router.manualDegrade(h.models[0]!, 1_800_000).text, "", "首次执行：状态变化 → 无回显");
+	assert.equal(h.router.manualDegrade(h.models[0]!, 1_800_000).text, undefined, "首次执行：状态变化 → 无回显");
 	const again = h.router.manualDegrade(h.models[0]!, 1_800_000);
-	assert.ok(again.text.includes("已有更深降级"), again.text);
-	assert.ok(again.text.includes("保持 ① workbuddy/deepseek-v4.1-flash"), again.text);
+	assert.ok(again.text?.includes("已有更深降级"), again.text);
+	assert.ok(again.text?.includes("保持 ① workbuddy/deepseek-v4.1-flash"), again.text);
 	assert.equal(h.notifications.length, 1, "未变化 → 不重复发降级通知");
 	assert.equal(h.entries.length, 1, "未变化 → 不重复写转录条目");
 });
