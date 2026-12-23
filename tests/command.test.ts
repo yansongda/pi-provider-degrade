@@ -8,6 +8,7 @@ test("parseCommandArgs：默认与显式 status", () => {
 	assert.deepEqual(parseCommandArgs("  "), { action: "status" });
 	assert.deepEqual(parseCommandArgs("status"), { action: "status" });
 	assert.deepEqual(parseCommandArgs("STATUS"), { action: "status" });
+	assert.deepEqual(parseCommandArgs("status extra"), { action: "status", unknown: "extra" });
 });
 
 test("parseCommandArgs：degrade 与其别名、时长解析", () => {

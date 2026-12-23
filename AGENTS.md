@@ -23,7 +23,7 @@ src/route-policy.ts           路由算法：该用链路里的哪一个（纯�
 src/router.ts                 策略唯一归属地：档位推进 / 路由决策 / 恢复墓碑 / 页脚 / 命令输出（端口注入，无 pi 依赖）
 src/state.ts                  状态文件读写：tmp+rename 原子写、单调合并、剪枝、版本校验（纯 IO）
 src/config.ts                 配置加载与校验（纯函数 + 只读 IO）
-src/transcript.ts             转录条目契约 + agent_before_settle 兜底路径的两步纯查询
+src/transcript.ts             转录条目契约（按事件种类判别）+ degradeEntry 构造 + agent_before_settle 兜底路径的两步纯查询
 src/command.ts                /provider-degrade 参数解析（action 归一化 + 时长）与子命令补全匹配（纯函数）
 src/ui.ts                     用户文案组装（选模板 + 汇总/截断 + `/provider-degrade status` 渲染 + 条目行计划 `entryRenderPlan` 的语义色），字面文案全部来自 constants.ts
 tests/*.test.ts               node:test 单测；entry.test.ts 是唯一 stub pi 的装配级集成测试
@@ -44,11 +44,12 @@ docs/architecture.md           当前状态文档：架构、数据流、模块�
 
 ### 降级语义不变量
 
-- **只有额度类错误才推进档位**：429 瞬时限流 / 5xx / 网络错误不干预，交回 Pi 自身重试。放宽这个条件属破坏性变更，必须先说明理由并同步测试。
-- 两条触发路径：`route()` 内的 `retry` 快路径（`applyFailure`）；`agent_before_settle` 兜底路径（不可重试错误）。兜底路径**必须**先写状态，再定位失败消息所在 entry 并返回 `entries` + `continue: true`；定位不到时保持「只写状态、不续跑」。
+- **只有额度类错误与链路项不可用才推进档位**：额度判定是错误文本按配置 pattern 做忽略大小写的子串匹配，429 瞬时限流 / 5xx / 网络错误不干预，交回 Pi 自身重试；链路项不可用（`ports.resolve` 探测失败：模型不存在 / 未配置凭证）同样推进，逐档写状态 + 提示 + 转录，窗口用 `defaultDegradeMs`（`reason: "unavailable"`，`trigger: "unavailable"`）。放宽额度条件属破坏性变更，必须先说明理由并同步测试。
+- 三条触发路径：`route()` 内的 `retry` 快路径（`applyFailure`）；`agent_before_settle` 兜底路径（不可重试错误）；`route()` 内的 A2 探活路径（当前档位模型不可用，逐档推进）。兜底路径**必须**先写状态，再定位失败消息所在 entry 并返回 `entries` + `continue: true`；定位不到时保持「只写状态、不续跑」。
+- 不可用推进不得把状态指向不可用档位：链路里（当前档位及之后）一个可用模型都没有时不写状态，交回 `decideRoute` 向前兜底 / 回落主用；A2 与 A 段共用同一份状态快照（页脚不重读）。
 - 推进不得停在失败模型上：`next = clampLevel(max(当前档位, 失败模型下标 + 1), 链路长度)`；`settle` 兜底只接管「失败者就是当前档位」的情形（因为它要剔除那条失败消息）。
 - 保缓存：`retry` / `continuation` 且失败（或上一响应）就是当前档位时，复用同档位与思考档位，不得无故切模型。
-- 恢复：窗口过期后**第一条主用成功响应**写 `level: 0` 墓碑（`notePrimarySuccess`），让「已恢复」提示只出现一次；并发下单调合并会保留他进程刚写入的更深活跃条目。
+- 恢复：窗口过期后**第一条主用成功响应**写 `level: 0` 墓碑（`notePrimarySuccess`），让「已恢复」提示只出现一次；并发下单调合并会保留他进程刚写入的更深活跃条目。`message_end` 只在当前选中本扩展虚拟模型、且响应 provider 等于该模型 `stateKey` 时走恢复判定，其余链路成员的成功响应只刷新页脚。
 - 派发前必须确认凭证：`ports.resolve` 只返回「存在、不是虚拟模型（`api !== "pi-virtual"`）且有凭证」的物理模型；全部不可用时回落主用对象（`catalog`），把真实错误交回 Pi 报出。
 - 重载清理：宿主 `/reload` **复用同一个 `ModelRuntime`**，旧虚拟模型注册不会自动失效 → `session_shutdown` 且 `event.reason === "reload"` 时逐个 `pi.unregisterVirtualModel()`（`new` / `resume` / `fork` 会重建 ModelRuntime、`quit` 无需，别对其余 reason 清理）。1.10 起 `ctx.reload()` 在流式/压缩中会抛错，`/provider-degrade reload` 必须先判 `ctx.isIdle()` 并兜住异常。
 - 转录条目折叠提示：用宿主注入的 `options.keyHint?.("app.tools.expand", ...)`，不要 import `keyHint` 常量（会拿到另一份副本看不到用户键绑定）。
@@ -58,20 +59,20 @@ docs/architecture.md           当前状态文档：架构、数据流、模块�
 - 结构 `{"version": 1, "degraded": { <provider>: { level, until, reason, at } }}`；键是 `chain[0]` 的 provider（同一 provider 下所有虚拟模型共享档位）。
 - 写入：`tmp + rename` 原子替换；同 key 单调合并（盘上更深的活跃条目保留，绝不回退）；每次写入清理 `until + 24h` 的历史条目。
 - 读取：文件缺失、损坏或 `version` 不是 `1` 一律视为空状态，不抛异常（不做缓存，避免读到陈旧快照）。
-- 条目字段：`RouteEntryData` 的 `from` / `provider` / `trigger` 均为必填，不做缺字段兼容；状态条目要求 `level` / `until` / `reason`（非空）/ `at` 均为合法值，缺任一字段视为非法条目忽略。改字段名或结构属破坏性变更。
+- 条目字段：`RouteEntryData` 按事件种类判别（`degrade` / `manual` / `unavailable` / `recover` / `error`），每种只带自己需要的字段且均必填，不做缺字段兼容；降级类条目由 `degradeEntry` 构造、`degradeNotice` 出文案（notify 与条目同源）；状态条目要求 `level` / `until` / `reason`（非空）/ `at` 均为合法值，缺任一字段视为非法条目忽略。改字段名或结构属破坏性变更。
 
 ### 宿主契约要点
 
 - `route()` 抛错、或所有档位都无凭证时，宿主以错误响应结束请求；`route()` 内任何异常都必须先尝试回落主用，并在能回落时留一条 `[pi-provider-degrade] error` 转录条目，避免真实异常被掩盖。
 - `pi.appendEntry` 写入的条目**不进模型上下文**（通知/页脚同理）；不要试图用它影响模型输入。
-- 页脚 `ctx.ui.setStatus` 必须先经 `lastStatus` 去重（否则每轮响应都重绘）；无 UI（`ctx.hasUI === false`）时静默跳过，且 UI 调用失败不得影响路由。
+- 页脚 `ctx.ui.setStatus` 必须先经 `lastStatus` 去重（否则每轮响应都重绘）；无 UI（`ctx.hasUI === false`）时静默跳过，且 UI 调用失败不得影响路由。状态档位不可用时页脚探活并展示 `decideRoute` 的实际兜底档位（不改状态文件），探活只覆盖当前档位与更早档位。
 
 ### 配置契约
 
 - 配置只从 `<agentDir>/provider-degrade.json` 读（`agentDir = $PI_CODING_AGENT_DIR || ~/.pi/agent`），不做任何 glob/搜索；状态文件默认 `<agentDir>/provider-degrade-state.json`（配置 `stateFile` 的相对路径同样按 `agentDir` 解析，`~` 仍然展开）。
 - `chain[0]` 非法 → 报错并整体禁用（只在 `session_start` 与 `/provider-degrade` 提示原因，不接管任何路由）；后续非法项静默忽略。
 - `chain[]` **不得指向本扩展注册的虚拟模型**（宿主契约：`ModelRoute` 必须是物理模型）：`chain[0]` 报错、`chain[1..]` 与其它非法项一样静默忽略。
-- `degradePatterns` 非空列表**完全覆盖**内置默认，留空/全空白回落默认；`resetPattern` 解析不到时间时用 `defaultDegradeMs`，一律钳制到 `[1min, maxDegradeMs]`（`maxDegradeMs` 低于 1min 时按 1min 处理）。
+- `degradePatterns` 非空列表**完全覆盖**内置默认，留空/全空白回落默认；加载时合并为一个命名捕获组正则（`LoadedConfig.patternMatcher`），错误文本只扫描一次；`resetPattern` 解析不到时间时用 `defaultDegradeMs`，一律钳制到 `[1min, maxDegradeMs]`（`maxDegradeMs` 低于 1min 时按 1min 处理）。
 
 ## 常用命令（与 CI 对齐）
 

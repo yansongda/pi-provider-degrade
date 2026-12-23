@@ -19,7 +19,7 @@
 ```
 extensions/provider-degrade.ts   装配层：唯一 import 宿主 API / pi-tui 的地方
         │  默认导出只编排：registerEntryRenderer / registerCommand / registerVirtualModels / registerEvents
-        │  createRuntime(pi, cfg) 收拢配置与闭包状态（byId / stateKeys / lastStatus），portsFor 在其中
+        │  createRuntime(pi, cfg) 收拢配置与闭包状态（chainProviders / lastStatus），portsFor 在其中
         │  portsFor(ctx) 把 ctx 适配成 RouterPorts 注入
         ▼
 src/router.ts                  策略层：档位推进 / 路由决策 / 恢复墓碑 / 页脚 / 命令编排（无 pi 依赖）
@@ -28,8 +28,8 @@ src/router.ts                  策略层：档位推进 / 路由决策 / 恢复�
    ├── src/model-ref.ts        纯函数：provider/id 解析与格式化
    ├── src/state.ts            纯 IO：状态文件读/写/合并/剪枝 + 版本校验与快照活跃查询
    ├── src/config.ts           纯函数 + 只读 IO：配置加载与校验
-   ├── src/transcript.ts       纯函数：转录条目契约 + agent_before_settle 的两步查询
-   └── src/ui.ts               纯函数：用户文案组装（选模板 + 汇总/截断 + `/provider-degrade status` 渲染 + 条目行计划 `entryRenderPlan`）
+   ├── src/transcript.ts       纯函数：转录条目契约（按事件种类判别）+ degradeEntry 构造 + agent_before_settle 的两步查询
+   └── src/ui.ts               纯函数：用户文案组装（选模板 degradeNotice + 汇总/截断 + `/provider-degrade status` 渲染 + 条目行计划 `entryRenderPlan`）
 
 src/command.ts                 纯函数：`/provider-degrade` 参数解析（action 归一化 + 时长）+ 子命令补全（`completeCommandArgs`），供装配层使用
 src/constants.ts               叶子模块：机器常量 + MESSAGES 文案模板（不 import 项目内任何模块、不碰 IO）
@@ -64,6 +64,7 @@ A→E 依次执行，前一步给出可用模型就返回：
 | 段 | 条件 | 行为 |
 |---|---|---|
 | A | `reason === "retry"` 且带 `failed.message.errorMessage` | `applyFailure(trigger: "retry")`：命中额度类关键词才**推进档位**（见 4） |
+| A2 | 当前档位模型不可用（不存在 / 未配置凭证） | 逐档推进到下一个可用档位：每跳一档 `applyDegrade({ kind: "unavailable" })` 一次（状态 `reason: "unavailable"`；各一条提示 + 转录条目，窗口用 `defaultDegradeMs`）；链路里（当前档位及之后）一个可用模型都没有时不写状态 |
 | B | `retry` 且失败模型 == 当前档位且可用 | 复用同档位 + 沿用失败请求的思考档位（`keepThinkingLevel`，保 prompt cache 与思考签名） |
 | C | `continuation` 且上一成功响应 == 当前档位且可用 | 沿用同档位与上一思考档位 |
 | D | 其余情况 | 从当前档位向链尾找第一个**有凭证**的模型；找不到再向前兜底 |
@@ -72,19 +73,23 @@ A→E 依次执行，前一步给出可用模型就返回：
 要点：
 
 - **可用 = 存在、不是虚拟模型且有凭证**：`ports.resolve` 内部为 `ctx.modelRegistry.find()` + 排除 `api === "pi-virtual"` + `hasConfiguredAuth()`（虚拟 provider 的 `hasConfiguredAuth` 也返回 true，而宿主 `ModelRoute` 必须指向物理模型）；一次请求内每个 `provider/id` 只查一次（含兜底 `catalog` 查询）。
+- **不可用原因靠 `catalog` 探针区分**：`resolve` 失败但 `catalog` 命中 = 未配置凭证；`catalog` 也未命中 = 模型不存在（多半是拼写/大小写）。无需额外端口。
+- **A2 的推进是逐档的**：每跳一档写一次状态（`from` = 被跳过项所属 provider、`level = 当前 + 1`），因此连续两档不可用会发两条提示（不合并）；单调合并会保留他进程写入的更深档位，此时 `changed=false` 不重复提示。
+- **A 段与 A2 共用一份状态快照**：A 段写入后把条目合进 `snapshot`，A2 与页脚都基于同一份快照，整条链路不重读状态文件。
 - `route()` 内任何异常都会先尝试回落主用，并在能回落时追加一条 `[pi-provider-degrade] error` 转录条目（**不进模型上下文**），避免真实异常被掩盖。
 - 宿主传入的 `reason` 有四种：`user` / `continuation` / `retry` / `direct`；只有 `retry` 会触发 A 段。
 
-### 3.3 两条降级触发路径
+### 3.3 三条降级触发路径
 
 | 路径 | 宿主事件 | 适用 | 流程 |
 |---|---|---|---|
 | 快路径 | `route()` 内的 A 段 | 可重试错误（429 之外的额度类） | 命中关键词 → 写状态 → 返回备用档位模型 |
 | 兜底路径 | `pi.on("agent_before_settle")` | **不可重试**错误（如 403 订阅过期） | 先写状态（保证下一次请求走备用）→ 再定位失败消息所在 entry → 两者都成功才返回 `{ entries: [剔除该条的 context_edit], continue: true }`；定位不到则**只写状态、不续跑** |
+| 探活路径 | `route()` 内的 A2 段 | 当前档位模型不可用（模型不存在 / 未配置凭证） | 逐档写状态（`reason: "unavailable"`，窗口 `defaultDegradeMs`）→ 每档一条 notify + 转录条目 → 推进到下一个可用档位；全部不可用则不写状态，回落主用让 Pi 报真实错误 |
 
 ### 3.4 恢复
 
-`pi.on("message_end")` 收到成功的 assistant 响应（非 `error` / `aborted`，且 provider 属于本扩展管理的链路）时调用 `notePrimarySuccess`：若盘上条目 `level > 0` 且窗口已过期，则写 `level: 0, reason: "recovered"` **墓碑**并提示一次恢复。
+`pi.on("message_end")` 收到成功的 assistant 响应（非 `error` / `aborted`，且 provider 属于本扩展管理的链路）时：仅当**当前选中的是本扩展虚拟模型**且 `message.provider === 该模型的 stateKey` 时调用 `notePrimarySuccess`；其余链路成员的成功响应只调用 `refreshStatus()`（内部按 `lastStatus` 去重，不读状态文件）。`notePrimarySuccess` 在盘上条目 `level > 0` 且窗口已过期时写 `level: 0, reason: "recovered"` **墓碑**并提示一次恢复。
 
 `session_start` 与 `model_select` 事件只负责刷新页脚（`refreshStatus`）。`notePrimarySuccess` 在一次已读快照内完成恢复判定与页脚刷新（装配层不再二次读状态/二次刷新）；并发下若他进程刚写入更深的活跃条目，单调合并会保留它，此时不重复发「已恢复」提示。
 
@@ -101,7 +106,7 @@ A→E 依次执行，前一步给出可用模型就返回：
 | 档位 | 统一 `⓪①②…⑨`（≥10 直接数字），不再出现 `level=N` 或把 `→` / `↓` 当档位前缀 |
 | 时间 | 统一 `YYYY-MM-DD HH:mm`（`formatClock` 单参数、不依赖 locale）；notify、条目、页脚、`/provider-degrade status` 共用 |
 | 分隔 | 元信息 ` · `；链路成员 ` → `；附加说明 `；` |
-| 事件句 | 降级 `⚠ <受限方> <原因> → <徽标> <目标> · <时间> 恢复`；恢复 `✓ 已恢复到 ⓪ <provider>`；notify 与转录条目同一句 |
+| 事件句 | 降级 `⚠ <受限方> <原因> → <徽标> <目标> · <时间> 恢复`；不可用 `⚠ <provider/id> 不可用（<原因>）→ <徽标> <目标> · <时间> 恢复`；恢复 `✓ 已恢复到 ⓪ <provider>`；notify 与转录条目同一句 |
 | 条目前缀 | `[pi-provider-degrade]`，由渲染器统一加（模板本身不带前缀） |
 | 回到档位 0 | 一律写 `回到 ⓪ <provider>`；只有 `/provider-degrade status` 的主用行与页脚写完整 `⓪ <provider/id>` |
 | 过期提示 | 只在模型状态行出现一次（`staleHint` 已删除） |
@@ -109,12 +114,14 @@ A→E 依次执行，前一步给出可用模型就返回：
 
 ## 4. 降级语义不变量
 
-1. **只有额度类错误才推进档位**：判定是「错误文本按配置 pattern 做忽略大小写的子串匹配」。429 瞬时限流 / 5xx / 网络错误不干预，交回 Pi 自身重试。
+1. **只有额度类错误与链路项不可用才推进档位**：额度判定是「错误文本按配置 pattern 做忽略大小写的子串匹配」，429 瞬时限流 / 5xx / 网络错误不干预，交回 Pi 自身重试；链路项不可用（`ports.resolve` 探测失败）同样推进，但状态 `reason = "unavailable"`、条目 `kind: "unavailable"`，窗口固定用 `defaultDegradeMs`。
 2. 推进不得停在失败模型上：`next = clampLevel(max(当前档位, 失败模型下标 + 1), 链路长度)`；`next <= 当前档位` 表示已无后备，不推进。
 3. `settle` 兜底只接管「失败者就是当前档位」的情形（因为它要剔除那条失败消息）。
 4. 档位越界一律钳制：`clampLevel` 对非有限值按 0、越界钳到 `[0, chain.length - 1]` —— 状态文件可能被外部改写，每个读取点都用它兜底。
 5. 受限方 provider 按失败模型反查（`chain[失败下标].provider`）：档位 ≥ 1 时它不是状态键，报错文案必须显示真正受限的那一方。
 6. 手动 `/provider-degrade degrade` 只推进到第 1 档；状态未变化时不重复回显（反馈由降级通知承担）。
+7. 不可用推进不得把状态指向不可用档位：链路里（当前档位及之后）一个可用模型都没有时不写状态，交回 `decideRoute` 向前兜底 / 回落主用；逐档推进时每档各发一条提示（不合并）。
+8. 状态档位不可用但更浅档位可用（如手动降到 ① 而 ① 无凭证）时，`decideRoute` 向前兜底回到 ⓪；页脚与 `/provider-degrade status` 会探活并展示**实际生效**的兜底档位（状态行仍忠实展示状态档位，status 追加 `实际:` 行），状态文件中的档位不被改写。页脚探活只覆盖「当前档位 + 更早档位」，不做全链路探活。
 
 ## 5. 状态文件契约
 
@@ -137,6 +144,7 @@ A→E 依次执行，前一步给出可用模型就返回：
 | 单调合并 | `state.ts` 的 `upsertEntry` | 盘上同 key 条目仍活跃（`until > now`）**且**（档位更深，或同档位恢复时间更晚）时保留盘上条目：既避免父/子进程并发写把档位回退，也避免把同一档位的窗口改短 |
 | 剪枝 | `state.ts` 的 `prune` | 每次写入清理 `until + 24h < now` 的历史条目；`clearEntry` 在 key 不存在时也剪枝；两处入口都在「无可清理且盘上无变化」时跳过写盘 |
 | 恢复墓碑 | `router.ts` 的 `notePrimarySuccess` | 写 `{ level: 0, until: now, reason: "recovered" }`：让「已恢复」提示只出现一次，并发下也不会清掉他进程刚写入的更深活跃条目 |
+| `reason` 取值 | `constants.ts` 的 `DEGRADE_REASON` | 命中 pattern 时为 pattern 原文；内部原因：`manual`（手动降级）、`unavailable`（链路项不可用）、`recovered`（恢复墓碑）。`state.ts` 只校验非空字符串，新增取值不改变文件结构/版本 |
 
 已知取舍：读-改-写之间**没有文件锁**，两个进程同时写**不同** key 时理论上可丢一条记录；该 provider 的下一次请求会重新降级，可自愈。
 
@@ -149,7 +157,7 @@ A→E 依次执行，前一步给出可用模型就返回：
 | 档位与输入声明 | 未声明 `input` 时**不下发**该字段（保持宿主默认 text+image）；未声明 `thinkingLevels` 时装配层传入全部档位 | 归一化在 `src/config.ts` 完成 |
 | 事件 | `agent_before_settle`（可返回 `{ entries, continue }`）、`message_end`、`model_select`、`session_start`、`session_shutdown` | 事件里的消息与 entry 用结构化泛型描述，`src/transcript.ts` 因此不依赖 pi 类型；`session_shutdown` 只做 reload 清理 |
 | 命令 | `pi.registerCommand("provider-degrade", { description, getArgumentCompletions, handler })`；`reload` 先判 `ctx.isIdle()` 再 `ctx.reload()` | 子命令补全由 `COMMAND_COMPLETIONS` 提供；1.10 起 `ctx.reload()` 在流式/压缩中会抛错，忙碌时给中文提示、异常也兜住 |
-| 转录条目 | `pi.appendEntry(ENTRY_TYPE, data)` + `pi.registerEntryRenderer(ENTRY_TYPE, renderer)` | 条目**不进模型上下文**，只做可见解释 |
+| 转录条目 | `pi.appendEntry(ENTRY_TYPE, data)` + `pi.registerEntryRenderer(ENTRY_TYPE, renderer)` | 条目**不进模型上下文**，只做可见解释；按事件种类判别（`degrade` / `manual` / `unavailable` / `recover` / `error`），每种只带自己需要的字段；降级类条目由 `degradeEntry` 构造、`degradeNotice` 出文案，notify 与条目因此同句 |
 | UI | `ctx.ui.notify(message, kind)` / `ctx.ui.setStatus(key, text)` | 先判 `ctx.hasUI`；页脚经 `lastStatus` 去重（内容未变不重绘）；UI 调用失败不影响路由 |
 | 模型注册表 | `ctx.modelRegistry.find(provider, id)` + 排除虚拟模型（`api === "pi-virtual"`）+ `hasConfiguredAuth(model)` | 全部通过才可派发 |
 | 转录条目渲染 | `pi.registerEntryRenderer(ENTRY_TYPE, (entry, options, theme) => ...)` | 行计划（前缀 / 文案 / 语义色 / 折叠与展开判定）由 `src/ui.ts` 的 `entryRenderPlan` 产出，装配层只做 `TONE_COLOR` 映射与 `Box`/`Text` 装箱；`hint` 传 `options.keyHint?.("app.tools.expand", ...)` 的结果（旧宿主不传该函数则不提示，是否渲染由 `entryRenderPlan` 按 `expanded` 决定） |
@@ -171,7 +179,7 @@ A→E 依次执行，前一步给出可用模型就返回：
 `ok: false` 时扩展**完全禁用路由**：只在 `session_start` 提示原因、`/provider-degrade` 回显原因，不注册任何虚拟模型。
 
 - `chain[1..]` 中的非法项被**静默丢弃**（`chain[0]` 已保证合法，链路长度至少 1）。
-- `degradePatterns`：非空列表**完全覆盖**内置默认；缺省/空/全空白回落默认。纯字母词组项自动加词边界以减少误判。
+- `degradePatterns`：非空列表**完全覆盖**内置默认；缺省/空/全空白回落默认。纯字母词组项自动加词边界以减少误判。加载时把所有 pattern 合并为一个带命名捕获组的正则（`LoadedConfig.patternMatcher`），错误文本只扫描一次即可按配置顺序命中首个 pattern。
 - 时长：`resetPattern` 解析不到恢复时间时用 `defaultDegradeMs`；所有时长（默认值 / 手动降级 / 解析出的恢复时间）统一钳制到 `[1min, maxDegradeMs]`。`maxDegradeMs` 低于 1min 时按 1min 处理（下限优先）；配置加载时就把 `maxDegradeMs` 抬到下限，避免「硬上限」与下限互相矛盾。
 - `transcriptNotice: false` 时不追加转录条目（通知与页脚不受影响）。
 

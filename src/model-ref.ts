@@ -25,7 +25,12 @@ export function refText(ref: ModelRef): string {
 	return `${ref.provider}/${ref.id}`;
 }
 
-/** 从 pi 的 model 对象（或相似结构）中提取 `provider/id`；无法提取时返回空串。 */
+/**
+ * 从 pi 的模型对象或 assistant 消息中提取 `provider/id`。
+ *
+ * 优先级：非空字符串 `id` → 非空字符串 `model`（assistant 消息用 `model` 记录物理模型 id）。
+ * 无法提取时返回空串，调用方以空串表示「没有可比对引用」。
+ */
 export function refOf(value: unknown): string {
 	if (!value || typeof value !== "object") return "";
 	const v = value as { provider?: unknown; id?: unknown; model?: unknown };

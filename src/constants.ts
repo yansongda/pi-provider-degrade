@@ -53,13 +53,17 @@ export const STATE_VERSION = 1;
 export const DEGRADE_REASON = {
 	RECOVERED: "recovered",
 	MANUAL: "manual",
+	/** 链路项不可用（模型不存在 / 未配置凭证）：非额度错误，但同样推进档位。 */
+	UNAVAILABLE: "unavailable",
 } as const;
 
-/** 触发路径（转录条目 `trigger`）：区分「谁触发」这次降级。 */
+/**
+ * 额度类错误的触发路径（转录条目 `trigger`，仅落盘留痕）：`retry` 快路径与 `agent_before_settle` 兜底路径。
+ * 手动降级与链路项不可用由条目种类（`ENTRY_KIND.MANUAL` / `ENTRY_KIND.UNAVAILABLE`）表达，不混入这里。
+ */
 export const DEGRADE_TRIGGER = {
 	RETRY: "retry",
 	SETTLE: "settle",
-	MANUAL: "manual",
 } as const;
 
 export type DegradeTrigger = (typeof DEGRADE_TRIGGER)[keyof typeof DEGRADE_TRIGGER];
@@ -67,7 +71,24 @@ export type DegradeTrigger = (typeof DEGRADE_TRIGGER)[keyof typeof DEGRADE_TRIGG
 export const NOTIFY_KIND = { INFO: "info", WARNING: "warning", ERROR: "error" } as const;
 export type NotifyKind = (typeof NOTIFY_KIND)[keyof typeof NOTIFY_KIND];
 
-export const ENTRY_KIND = { DEGRADE: "degrade", RECOVER: "recover", ERROR: "error" } as const;
+/** 转录条目种类（`RouteEntryData.kind`）：即事件本身，渲染层据此选模板。 */
+export const ENTRY_KIND = {
+	DEGRADE: "degrade",
+	/** 手动 `/provider-degrade degrade`：没有错误原文，也没有受限方以外的信息。 */
+	MANUAL: "manual",
+	RECOVER: "recover",
+	ERROR: "error",
+	UNAVAILABLE: "unavailable",
+} as const;
+
+/** 链路项不可用的原因（转录条目 `unavailable.reason`，由渲染层映射成文案）。 */
+export const UNAVAILABLE_REASON = {
+	/** 目录里查不到（多半是拼写/大小写） */
+	MISSING: "missing",
+	/** 目录里有但未配置凭证 */
+	NOAUTH: "noauth",
+} as const;
+export type UnavailableReason = (typeof UNAVAILABLE_REASON)[keyof typeof UNAVAILABLE_REASON];
 
 /** TUI 主题色名（渲染层用）。 */
 export const THEME_COLOR = {
@@ -141,8 +162,6 @@ export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhig
 export const MAX_ERROR_STORE_CHARS = 2000;
 /** 转录条目展开时展示的错误原文上限。 */
 export const MAX_ERROR_DISPLAY_CHARS = 600;
-/** 手动 `/provider-degrade degrade` 写入转录条目的错误原文占位。 */
-export const MANUAL_DEGRADE_NOTE = "手动 /provider-degrade degrade";
 
 // ---------------------------------------------------------------------------
 // 用户文案模板（一句话 = 一个模板）
@@ -150,6 +169,14 @@ export const MANUAL_DEGRADE_NOTE = "手动 /provider-degrade degrade";
 
 /** 状态文件写入失败时追加到降级提示后的说明（仅 notify 传，转录条目不带）。 */
 export const WRITE_FAILED_SUFFIX = "；状态写入失败，仅本进程生效";
+
+/** 降级类通知的公共字段：徽标、目标、已格式化恢复时间，以及仅 notify 需要的写失败说明。 */
+interface NoticeBase {
+	badge: string;
+	to: string;
+	untilText: string;
+	writeFailed?: boolean;
+}
 
 export const MESSAGES = {
 	// --- 启动 / 未启用 ---
@@ -160,15 +187,31 @@ export const MESSAGES = {
 
 	// --- 运行时：降级 / 恢复 ---
 	/** 降级文案：notify 与转录条目共用同一句（`writeFailed` 仅 notify 传，追加「仅本进程生效」说明）。 */
-	quotaLimited: (p: { provider: string; reason: string; badge: string; to: string; untilText: string; writeFailed?: boolean }) =>
+	quotaLimited: (p: NoticeBase & { provider: string; reason: string }) =>
 		`⚠ ${p.provider} 额度受限（${p.reason}）→ ${p.badge} ${p.to} · ${p.untilText} 恢复${p.writeFailed ? WRITE_FAILED_SUFFIX : ""}`,
 	/** 手动降级文案（`/provider-degrade degrade`）：同样被 notify 与转录条目共用；没有「受限原因」可述，故不套用上面那句。 */
-	manualDegradeNotice: (p: { provider: string; badge: string; to: string; untilText: string; writeFailed?: boolean }) =>
+	manualDegradeNotice: (p: NoticeBase & { provider: string }) =>
 		`⚠ 手动降级 ${p.provider} → ${p.badge} ${p.to} · ${p.untilText} 恢复${p.writeFailed ? WRITE_FAILED_SUFFIX : ""}`,
+	/** 链路项不可用文案：notify 与转录条目共用同一句（句首点名被跳过的 `provider/id`）。 */
+	unavailableNotice: (p: NoticeBase & { ref: string; reason: string }) =>
+		`⚠ ${p.ref} 不可用（${p.reason}）→ ${p.badge} ${p.to} · ${p.untilText} 恢复${p.writeFailed ? WRITE_FAILED_SUFFIX : ""}`,
+	/** 不可用原因：目录里查不到（多半是拼写/大小写）与目录里有但没凭证，处置方式不同，必须分开说。 */
+	unavailableReasonMissing: "模型不存在，检查拼写/大小写",
+	unavailableReasonNoAuth: "未配置凭证",
+	/** 转录条目展开后的不可用项清单（一次跳过多个时逐项列出）。 */
+	unavailableDetail: (items: string) => `不可用项: ${items}`,
+	/** 不可用项清单的单项。 */
+	unavailableItem: (p: { ref: string; reason: string }) => `${p.ref}（${p.reason}）`,
+	/** 转录条目展开后的修复提示（状态窗口内不会回探主用，可手动清除立即生效）。 */
+	unavailableFixHint: "修好配置后可 /provider-degrade reset 立即回到主用",
+	/** `/provider-degrade status` 里 `reason: "unavailable"` 的可读文案。 */
+	reasonUnavailable: "模型不可用",
 	/** 恢复文案：notify 与转录条目共用同一句（`⓪` 后的 provider 是恢复方）。 */
 	recovered: (provider: string) => `✓ 已恢复到 ${PRIMARY_BADGE} ${provider}`,
 	/** 路由异常（已回到档位 0）的转录条目文案。 */
 	routeError: (provider: string) => `⚠ 路由异常（已回到 ${PRIMARY_BADGE} ${provider}）`,
+	/** 决策档位与解析结果不一致的异常文案（理论上不出现，兜底留痕）。 */
+	routeResolveMismatch: (ref: string) => `路由决策 ${ref} 解析失败，已回落主用`,
 	/** 全链路不可用且主用也无法回落时的抛错文案。 */
 	unavailable: (primaryRef: string) => `${CHAIN_PREFIX} ${primaryRef} 与全部后备链路均不可用`,
 
@@ -193,6 +236,8 @@ export const MESSAGES = {
 	notSelected: "（未选择）",
 	describeLink: (chainText: string) => `  链路: ${chainText}`,
 	describeState: (status: string) => `  状态: ${status}`,
+	/** 活跃档位不可用（模型不存在 / 未配置凭证）时，实际会派发的兜底档位。 */
+	describeEffective: (p: { badge: string; ref: string }) => `  实际: ${p.badge} ${p.ref}`,
 	describeReason: (p: { reason: string; untilText: string }) => `  原因: ${p.reason} · ${p.untilText} 恢复`,
 	/** 链路分隔符（`describeLink` 用）。 */
 	chainSeparator: " → ",

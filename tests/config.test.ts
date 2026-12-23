@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { agentDir, defaultConfigPath, defaultStateFile, expandPath, loadConfig } from "../src/config.ts";
+import { agentDir, defaultConfigPath, defaultStateFile, expandPath, loadConfig, modelOf } from "../src/config.ts";
 import { DEFAULT_DEGRADE_MS, DEFAULT_RESET_PATTERN, MAX_DEGRADE_MS, MIN_DEGRADE_MS } from "../src/constants.ts";
 
 function writeConfig(content: unknown): string {
@@ -40,6 +40,7 @@ test("合法最小配置：默认路径与链路解析", () => {
 	assert.equal(result.loaded.maxDegradeMs, MAX_DEGRADE_MS);
 	assert.equal(result.loaded.transcriptNotice, true);
 	assert.equal(result.loaded.patterns.length > 0, true);
+	assert.ok(result.loaded.patternMatcher, "合并匹配器随 patterns 一并编译");
 	assert.equal(result.loaded.resetRe.source, DEFAULT_RESET_PATTERN);
 });
 
@@ -271,4 +272,12 @@ test("agentDir/defaultConfigPath/defaultStateFile 跟随 PI_CODING_AGENT_DIR", (
 	assert.equal(expandPath("~").length > 1, true);
 	assert.equal(expandPath("relative/state.json", "/tmp/pf-agent"), join("/tmp/pf-agent", "relative/state.json"));
 	assert.equal(expandPath("/tmp/state.json", "/tmp/pf-agent"), "/tmp/state.json");
+});
+
+test("modelOf：按 id 找虚拟模型，未配置返回 undefined", () => {
+	const result = loadConfig(writeConfig(MINIMAL), "/tmp/pf-agent");
+	assert.ok(result.ok);
+	if (!result.ok) return;
+	assert.equal(modelOf(result.loaded, "deepseek-v4.1-flash"), result.loaded.models[0]);
+	assert.equal(modelOf(result.loaded, "nope"), undefined);
 });

@@ -121,7 +121,7 @@ async function loadExtension(dir: string) {
 	return captured;
 }
 
-function makeCtx(options: { idle?: boolean; reloadError?: string } = {}) {
+function makeCtx(options: { idle?: boolean; reloadError?: string; missing?: string[] } = {}) {
 	const notifications: Array<{ message: string; kind: string }> = [];
 	const status: Array<string | undefined> = [];
 	const calls = { reload: 0 };
@@ -130,7 +130,9 @@ function makeCtx(options: { idle?: boolean; reloadError?: string } = {}) {
 			hasUI: true,
 			model: { provider: "yansongda", id: "deepseek-v4.1-flash" },
 			modelRegistry: {
-				find: (provider: string, id: string) => ({ provider, id }),
+				// `missing` 里的 `provider/id` 在目录里查不到（模拟拼写/大小写写错）
+				find: (provider: string, id: string) =>
+					options.missing?.includes(`${provider}/${id}`) ? undefined : { provider, id },
 				hasConfiguredAuth: () => true,
 			},
 			ui: {
@@ -486,7 +488,7 @@ test("页脚去重：同一文案不重复调用 setStatus", async () => {
 	assert.equal(status.length, count, "文案未变不重复写页脚");
 });
 
-test("message_end：成功响应后刷新页脚（选中模型降级中 → 目标与最早恢复时间）", async () => {
+test("message_end：成功响应后刷新页脚（链路内 provider 都算；非链路 provider 不触发）", async () => {
 	const dir = makeAgentDir({
 		config: CONFIG,
 		state: { version: 1, degraded: { volcengine: { level: 1, until: Date.now() + 3_600_000, reason: "q", at: Date.now() } } },
@@ -495,18 +497,76 @@ test("message_end：成功响应后刷新页脚（选中模型降级中 → 目�
 	const { ctx, status } = makeCtx();
 
 	captured.handlers.get("message_end")?.(
+		{ message: { role: "assistant", provider: "openrouter", stopReason: "endTurn" } },
+		ctx,
+	);
+	assert.equal(status.length, 0, "不属于任何链路的 provider 不触发页脚刷新");
+
+	// chain[1] 的 provider（备用）成功响应也要刷新页脚，否则页脚会停在旧快照
+	captured.handlers.get("message_end")?.(
 		{ message: { role: "assistant", provider: "workbuddy", stopReason: "endTurn" } },
 		ctx,
 	);
-	assert.equal(status.length, 0, "非本扩展模型 provider 的成功响应不触发页脚刷新");
+	assert.ok(status.at(-1)?.startsWith("① workbuddy/deepseek-v4.1-flash · "), status.at(-1));
+
+	const before = status.length;
+	captured.handlers.get("message_end")?.(
+		{ message: { role: "assistant", provider: "volcengine", model: "deepseek-v4.1-flash", stopReason: "endTurn" } },
+		ctx,
+	);
+	assert.equal(status.length, before, "文案未变不重复写页脚");
+});
+
+test("message_end：选中非本扩展模型时，链路内 provider 的成功响应不读状态 / 不刷新页脚", async () => {
+	const dir = makeAgentDir({
+		config: CONFIG,
+		state: { version: 1, degraded: { volcengine: { level: 1, until: Date.now() - 1000, reason: "AccountQuotaExceeded", at: Date.now() - 3_600_000 } } },
+	});
+	const captured = await loadExtension(dir);
+	const { ctx, notifications, status } = makeCtx();
+	ctx.model = { provider: "volcengine", id: "deepseek-v4.1-flash" };
 
 	captured.handlers.get("message_end")?.(
 		{ message: { role: "assistant", provider: "volcengine", model: "deepseek-v4.1-flash", stopReason: "endTurn" } },
 		ctx,
 	);
+	assert.equal(notifications.length, 0, "非虚拟模型选中时不触发恢复墓碑");
+	assert.equal(status.length, 0, "非虚拟模型选中时不刷新页脚");
+	assert.equal(readDegraded(dir).degraded.volcengine?.level, 1, "状态不被改写");
+});
+
+test("链路项不可用：chain[0] 拼错（目录查不到）→ 走备用 + 写状态 + 通知 + 转录条目 + 页脚", async () => {
+	const dir = makeAgentDir({ config: CONFIG });
+	const captured = await loadExtension(dir);
+	const { ctx, notifications, status } = makeCtx({ missing: ["volcengine/deepseek-v4.1-flash"] });
+
+	const decision = await captured.models[0]!.route({ reason: "user", thinkingLevel: "max", messages: [] }, ctx);
+	assert.equal(decision.model.provider, "workbuddy");
+	assert.equal(decision.thinkingLevel, "max");
+
+	const state = readDegraded(dir);
+	assert.equal(state.degraded.volcengine?.level, 1);
+	assert.equal(state.degraded.volcengine?.reason, "unavailable");
+	assert.equal(notifications.length, 1);
+	assert.ok(notifications[0]!.message.includes("volcengine/deepseek-v4.1-flash 不可用（模型不存在"), notifications[0]!.message);
+	assert.ok(notifications[0]!.message.includes("① workbuddy/deepseek-v4.1-flash"), notifications[0]!.message);
+	const entry = captured.entries.at(-1) as { kind?: string; ref?: string; reason?: string } | undefined;
+	assert.equal(entry?.kind, "unavailable");
+	assert.equal(entry?.ref, "volcengine/deepseek-v4.1-flash");
+	assert.equal(entry?.reason, "missing", "条目只存原因代码，文案由渲染层映射");
 	assert.ok(status.at(-1)?.startsWith("① workbuddy/deepseek-v4.1-flash · "), status.at(-1));
-	assert.ok(status.at(-1)?.includes("volcengine"), status.at(-1));
-	assert.ok(status.at(-1)?.endsWith(" 恢复"), status.at(-1));
+});
+
+test("/provider-degrade status：不可用降级的 reason 展示为「模型不可用」", async () => {
+	const dir = makeAgentDir({
+		config: CONFIG,
+		state: { version: 1, degraded: { volcengine: { level: 1, until: Date.now() + 3_600_000, reason: "unavailable", at: Date.now() } } },
+	});
+	const captured = await loadExtension(dir);
+	const { ctx, notifications } = makeCtx();
+	await captured.commandOptions.get("provider-degrade")!.handler("status", ctx);
+	const output = notifications.at(-1)!.message;
+	assert.ok(output.includes("原因: 模型不可用 · "), output);
 });
 
 
@@ -589,7 +649,7 @@ test("条目渲染：折叠时用宿主注入的 keyHint 提示展开，旧宿�
 	assert.equal(expanded.includes("展开错误详情"), false, "已展开不加提示");
 });
 
-test("条目渲染：手动降级没有错误原文，不提示展开也不回显占位文本", async () => {
+test("条目渲染：手动降级没有可展开的详情，不提示展开", async () => {
 	const captured = await loadExtension(makeAgentDir({ config: CONFIG }));
 	const renderer = captured.renderer as (
 		entry: { data: unknown },
@@ -599,15 +659,11 @@ test("条目渲染：手动降级没有错误原文，不提示展开也不回�
 	const theme = { bg: (_color: string, text: string) => text, fg: (_color: string, text: string) => text };
 	const keyHint = (binding: string, desc: string) => `${binding}:${desc}`;
 	const data = {
-		kind: "degrade",
+		kind: "manual",
 		provider: "volcengine",
-		from: "volcengine",
 		level: 1,
 		to: "workbuddy/deepseek-v4.1-flash",
 		until: new Date(2026, 9, 28, 23, 59).getTime(),
-		reason: "manual",
-		trigger: "manual",
-		errorMessage: "手动 /provider-degrade degrade",
 	};
 
 	const collapsed = renderer({ data }, { expanded: false, keyHint }, theme).render(200).join("\n");
@@ -615,5 +671,5 @@ test("条目渲染：手动降级没有错误原文，不提示展开也不回�
 	assert.equal(collapsed.includes("展开错误详情"), false, "手动降级不提示展开");
 
 	const expanded = renderer({ data }, { expanded: true, keyHint }, theme).render(200).join("\n");
-	assert.equal(expanded.includes("手动 /provider-degrade degrade"), false, "展开也不回显占位文本");
+	assert.equal(expanded, collapsed, "展开与折叠一致：没有可展开的详情");
 });

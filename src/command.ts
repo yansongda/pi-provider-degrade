@@ -8,7 +8,6 @@
 
 import { parseDurationMs } from "./degrade.ts";
 
-
 export type CommandAction = "status" | "degrade" | "reset" | "reload";
 
 export interface ParsedCommand {
@@ -42,7 +41,7 @@ export function parseCommandArgs(args?: string): ParsedCommand {
 
 	switch (head) {
 		case "status":
-			return { action: "status" };
+			return parts.length > 1 ? { action: "status", unknown: parts[1] } : { action: "status" };
 		case "degrade":
 			return { action: "degrade", durationMs: parseDurationMs(parts[1]) };
 		case "reset":

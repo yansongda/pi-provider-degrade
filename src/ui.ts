@@ -8,19 +8,20 @@
 
 import type { LoadedModel } from "./config.ts";
 import {
-	DEGRADE_TRIGGER,
+	DEGRADE_REASON,
 	ENTRY_KIND,
 	ENTRY_PREFIX,
 	LEVEL_BADGES,
 	MAX_ERROR_DISPLAY_CHARS,
 	MESSAGES,
-	type DegradeTrigger,
+	UNAVAILABLE_REASON,
+	type UnavailableReason,
 } from "./constants.ts";
 import { formatClock } from "./degrade.ts";
 import { refText } from "./model-ref.ts";
-import { clampLevel } from "./route-policy.ts";
+import { clampLevel, effectiveLevelFor, refAtLevel } from "./route-policy.ts";
 import { activeEntryOf, type DegradeEntry, type StateFile } from "./state.ts";
-import type { RouteEntryData } from "./transcript.ts";
+import type { DegradedEntry, RouteEntryData } from "./transcript.ts";
 
 /** 档位徽标：0–9 用圈码，≥10 直接数字（与 `MESSAGES` 的 `⓪` 同一套视觉语言）。 */
 export function levelBadge(level: number): string {
@@ -28,43 +29,43 @@ export function levelBadge(level: number): string {
 	return LEVEL_BADGES[n] ?? String(n);
 }
 
+/** 不可用原因代码 → 文案：目录里查不到（多半是拼写/大小写）与目录里有但没凭证，处置方式不同，必须分开说。 */
+export function unavailableReasonText(reason: UnavailableReason): string {
+	return reason === UNAVAILABLE_REASON.NOAUTH ? MESSAGES.unavailableReasonNoAuth : MESSAGES.unavailableReasonMissing;
+}
+
 /**
- * 降级文案：notify 与转录条目**共用同一个出口**，按触发路径选模板 ——
- * `manual`（`/provider-degrade degrade`）→「手动降级」，其余 →「额度受限」（`writeFailed` 仅 notify 需要，可选）。
+ * 降级类提示：notify 与转录条目**共用同一份数据**（`DegradedEntry`）渲染出同一句话，按条目种类选模板 ——
+ * `manual` →「手动降级」，`unavailable` → 句首点名被跳过的 `provider/id`，其余 →「额度受限」。
+ * `writeFailed` 仅 notify 需要：追加「仅本进程生效」说明（转录条目不带）。
  */
-export function degradeLine(input: {
-	trigger: DegradeTrigger;
-	provider: string;
-	reason: string;
-	level: number;
-	to: string;
-	until: number;
-	writeFailed?: boolean;
-}): string {
-	const untilText = formatClock(input.until);
-	const badge = levelBadge(input.level);
-	if (input.trigger === DEGRADE_TRIGGER.MANUAL) {
-		return MESSAGES.manualDegradeNotice({
-			provider: input.provider,
-			badge,
-			to: input.to,
-			untilText,
-			writeFailed: input.writeFailed,
-		});
+export function degradeNotice(data: DegradedEntry, writeFailed = false): string {
+	const { level, to, until } = data;
+	const untilText = formatClock(until);
+	const badge = levelBadge(level);
+	switch (data.kind) {
+		case ENTRY_KIND.DEGRADE:
+			return MESSAGES.quotaLimited({ provider: data.from, reason: data.reason, badge, to, untilText, writeFailed });
+		case ENTRY_KIND.MANUAL:
+			return MESSAGES.manualDegradeNotice({ provider: data.provider, badge, to, untilText, writeFailed });
+		case ENTRY_KIND.UNAVAILABLE:
+			return MESSAGES.unavailableNotice({ ref: data.ref, reason: unavailableReasonText(data.reason), badge, to, untilText, writeFailed });
 	}
-	return MESSAGES.quotaLimited({
-		provider: input.provider,
-		reason: input.reason,
-		badge,
-		to: input.to,
-		untilText,
-		writeFailed: input.writeFailed,
-	});
 }
 
 /** 恢复提示：notify 与转录条目共用同一句（恢复方回到档位 ⓪）。 */
 export function recoverNotice(provider: string): string {
 	return MESSAGES.recovered(provider);
+}
+
+/** 转录条目展开后的不可用项清单（逐档推进时每次一项）。 */
+export function unavailableDetailText(item: { ref: string; reason: UnavailableReason }): string {
+	return MESSAGES.unavailableDetail(MESSAGES.unavailableItem({ ref: item.ref, reason: unavailableReasonText(item.reason) }));
+}
+
+/** `/provider-degrade status` 里 `reason` 的可读展示：内部原因映射成中文，pattern 原文原样。 */
+export function reasonText(reason: string): string {
+	return reason === DEGRADE_REASON.UNAVAILABLE ? MESSAGES.reasonUnavailable : reason;
 }
 
 /** 转录条目：无数据（条目被外部修改或写入失败）。 */
@@ -118,22 +119,35 @@ export function describeModel(input: {
 	model: LoadedModel;
 	active?: DegradeEntry;
 	stale?: DegradeEntry;
+	/** 当前时刻的档位可用性探针；传入时若状态档位不可用，追加「实际」兜底档位。 */
+	isProviderAvailable?: (provider: string) => boolean;
 }): string[] {
-	const { virtualProvider, model, active, stale } = input;
+	const { virtualProvider, model, active, stale, isProviderAvailable } = input;
 	const level = active ? clampLevel(active.level, model.chain.length) : 0;
-	const currentRef = model.chain[level];
+	const currentRef = refAtLevel(model.chain, level);
 	const status = active
 		? MESSAGES.stateAt(levelBadge(level), refText(currentRef))
 		: stale && stale.level > 0
-			? MESSAGES.stateExpired(model.chain[0].provider)
-			: MESSAGES.stateAt(levelBadge(0), refText(model.chain[0]));
+			? MESSAGES.stateExpired(refAtLevel(model.chain, 0).provider)
+			: MESSAGES.stateAt(levelBadge(0), refText(refAtLevel(model.chain, 0)));
 
 	const lines = [
 		`${virtualProvider}/${model.config.id}`,
 		MESSAGES.describeLink(model.chain.map(refText).join(MESSAGES.chainSeparator)),
 		MESSAGES.describeState(status),
 	];
-	if (active) lines.push(MESSAGES.describeReason({ reason: active.reason, untilText: formatClock(active.until) }));
+	if (active) {
+		lines.push(MESSAGES.describeReason({ reason: reasonText(active.reason), untilText: formatClock(active.until) }));
+		// 状态档位本身不可用（手动降到 ① 而 ① 无凭证等）：describeRoute 会向前兜底，
+		// 状态行仍忠实展示状态档位，这里额外把实际会派发的档位告诉用户。
+		if (isProviderAvailable && level > 0 && !isProviderAvailable(currentRef.provider)) {
+			const effective = effectiveLevelFor(model.chain, level, (ref) => isProviderAvailable(ref.provider));
+			if (effective !== level) {
+				const effectiveRef = refAtLevel(model.chain, effective);
+				lines.push(MESSAGES.describeEffective({ badge: levelBadge(effective), ref: refText(effectiveRef) }));
+			}
+		}
+	}
 	return lines;
 }
 
@@ -147,13 +161,8 @@ export function commandStatusHeader(input: { selection?: string; configPath: str
 	];
 }
 
-/**
- * `/provider-degrade status` 的完整输出（头部 + 每个虚拟模型的链路与降级状态）。
- *
- * 纯投影：`state` / `now` / 路径都由调用方传入，router 只负责读取与转发；
- * 过期窗口（`stale` 直接传盘上条目）的展示留在 `describeModel`。
- */
-export function renderStatusLines(input: {
+/** `/provider-degrade status` 的完整输入（state / now / 路径 / 选中模型都由调用方传入）。 */
+export interface StatusModelsInput {
 	virtualProvider: string;
 	models: readonly LoadedModel[];
 	state: StateFile;
@@ -163,7 +172,21 @@ export function renderStatusLines(input: {
 	selection?: string;
 	/** 未识别的子命令原文（供提示） */
 	unknown?: string;
-}): string[] {
+	/**
+	 * 当前时刻的档位可用性探针（按 `provider` 判断）。
+	 * 传入时，状态档位不可用的模型会额外给出「实际生效」的兜底档位；不传则保持纯状态投影。
+	 */
+	isProviderAvailable?: (provider: string) => boolean;
+}
+
+/**
+ * `/provider-degrade status` 的完整输出（头部 + 每个虚拟模型的链路与降级状态）。
+ *
+ * 纯投影：`state` / `now` / 路径都由调用方传入，router 只负责读取与转发；
+ * 过期窗口（`stale` 直接传盘上条目）的展示留在 `describeModel`。
+ * `isProviderAvailable` 可选：传入时额外展示状态档位不可用时的实际兜底档位。
+ */
+export function renderStatusLines(input: StatusModelsInput): string[] {
 	const lines = commandStatusHeader({
 		selection: input.selection,
 		configPath: input.configPath,
@@ -177,6 +200,7 @@ export function renderStatusLines(input: {
 				model,
 				active: activeEntryOf(input.state, model.stateKey, input.now),
 				stale: input.state.degraded[model.stateKey],
+				isProviderAvailable: input.isProviderAvailable,
 			}),
 		);
 	}
@@ -203,7 +227,7 @@ export type EntryLine = EntrySegment[];
  *
  * - 前缀 `ENTRY_PREFIX` 由本函数加在首行（模板本身不带前缀：所有条目同一出口）
  * - `hint` 传宿主 `options.keyHint?.()` 的结果即可：**是否渲染由本函数按 `expanded` 决定**（折叠时才提示展开）
- * - 手动降级没有错误原文（`errorMessage` 只是占位符 `MANUAL_DEGRADE_NOTE`）：既不追加原文段，也不给展开提示
+ * - 三种降级条目的首行与 notify 同一句（同一份数据 `degradeNotice`）；手动降级没有可展开的详情，既不追加详情段也不给展开提示
  */
 export function entryRenderPlan(
 	data: RouteEntryData | undefined,
@@ -224,22 +248,13 @@ export function entryRenderPlan(
 		return lines;
 	}
 
-	// 降级：文案与 notify 同一句
-	const lines: EntryLine[] = [
-		head(
-			degradeLine({
-				trigger: data.trigger,
-				provider: data.from,
-				reason: data.reason,
-				level: data.level,
-				to: data.to,
-				until: data.until,
-			}),
-			"warning",
-		),
-	];
-	const hasErrorDetail = data.trigger !== DEGRADE_TRIGGER.MANUAL;
-	if (input.expanded && hasErrorDetail) lines.push([{ tone: "dim", text: entryErrorDetail(data.errorMessage) }]);
-	if (hasErrorDetail) lines.push(...hintLine());
+	const lines: EntryLine[] = [head(degradeNotice(data), "warning")];
+	if (data.kind === ENTRY_KIND.MANUAL) return lines;
+	const detail =
+		data.kind === ENTRY_KIND.UNAVAILABLE
+			? [unavailableDetailText(data), MESSAGES.unavailableFixHint]
+			: [entryErrorDetail(data.errorMessage)];
+	if (input.expanded) for (const text of detail) lines.push([{ tone: "dim", text }]);
+	lines.push(...hintLine());
 	return lines;
 }

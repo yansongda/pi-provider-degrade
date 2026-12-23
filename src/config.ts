@@ -23,12 +23,14 @@ import {
 import {
 	clampDegradeMs,
 	compileDegradePatterns,
+	compilePatternMatcher,
 	compileResetPattern,
 	type Pattern,
+	type PatternMatcher,
 } from "./degrade.ts";
 import { type ModelRef, parseRef } from "./model-ref.ts";
 
-export interface RoutingModelConfig {
+export interface ProviderDegradeModelConfig {
 	id: string;
 	name?: string;
 	thinkingLevels?: string[];
@@ -40,7 +42,7 @@ export interface RoutingModelConfig {
 }
 
 /** 归一化后的模型配置：不含原始 `chain` 字符串（已解析为 `LoadedModel.chain`）。 */
-export type LoadedModelConfig = Omit<RoutingModelConfig, "chain">;
+export type LoadedModelConfig = Omit<ProviderDegradeModelConfig, "chain">;
 
 export interface LoadedModel {
 	config: LoadedModelConfig;
@@ -59,6 +61,8 @@ export interface LoadedConfig {
 	maxDegradeMs: number;
 	transcriptNotice: boolean;
 	patterns: Pattern[];
+	/** 与 `patterns` 对应的合并匹配器：错误文本只扫描一次即可命中首个 pattern。 */
+	patternMatcher: PatternMatcher | undefined;
 	resetRe: RegExp;
 	models: LoadedModel[];
 }
@@ -66,7 +70,7 @@ export interface LoadedConfig {
 export type LoadResult = { ok: true; loaded: LoadedConfig } | { ok: false; error: string };
 
 /** 配置文件的原始结构（未经校验）。 */
-interface RawRoutingConfig {
+interface RawProviderDegradeConfig {
 	virtualProvider?: unknown;
 	stateFile?: unknown;
 	degradePatterns?: unknown;
@@ -82,9 +86,9 @@ export function agentDir(): string {
 }
 
 /** 展开 `~` 并把相对路径按 `baseDir` 解析（避免按进程 cwd 解析，父子进程各写一份状态）。 */
-export function expandPath(p: string, baseDir: string = agentDir()): string {
-	if (p === "~") return homedir();
-	if (p.startsWith("~/")) return join(homedir(), p.slice(2));
+export function expandPath(p: string, baseDir: string = agentDir(), home: string = homedir()): string {
+	if (p === "~") return home;
+	if (p.startsWith("~/")) return join(home, p.slice(2));
 	return isAbsolute(p) ? p : join(baseDir, p);
 }
 
@@ -94,6 +98,11 @@ export function defaultConfigPath(dir: string = agentDir()): string {
 
 export function defaultStateFile(dir: string = agentDir()): string {
 	return join(dir, STATE_FILE_NAME);
+}
+
+/** 按 id 找虚拟模型：装配层与 router 共用的唯一查找实现（`models[]` 通常只有个位数条目，线性查找即可）。 */
+export function modelOf(cfg: LoadedConfig, id: string): LoadedModel | undefined {
+	return cfg.models.find((model) => model.config.id === id);
 }
 
 function optionalText(value: unknown): string | undefined {
@@ -132,20 +141,32 @@ function normalizeInput(value: unknown): ModelInputKind[] | undefined {
 export function loadConfig(path: string = defaultConfigPath(), dir: string = agentDir()): LoadResult {
 	if (!existsSync(path)) return { ok: false, error: `配置文件不存在 ${path}` };
 
-	let raw: RawRoutingConfig | null;
+	let raw: RawProviderDegradeConfig | null;
 	try {
-		raw = JSON.parse(readFileSync(path, "utf8")) as RawRoutingConfig;
+		raw = JSON.parse(readFileSync(path, "utf8")) as RawProviderDegradeConfig;
 	} catch (err) {
 		return { ok: false, error: `配置文件解析失败 ${err instanceof Error ? err.message : String(err)}` };
 	}
 
+	return buildLoadedConfig(raw, { path, agentDir: dir, home: homedir() });
+}
+
+/**
+ * 把已解析的 JSON 文本归一化为 `LoadedConfig`（纯函数，不碰 IO）。
+ *
+ * `env` 注入配置路径解析所需的 agentDir / home，便于测试覆盖 `~` 与相对路径而不依赖真实环境。
+ */
+export function buildLoadedConfig(
+	raw: RawProviderDegradeConfig | null,
+	env: { path: string; agentDir: string; home: string },
+): LoadResult {
 	const virtualProvider = typeof raw?.virtualProvider === "string" ? raw.virtualProvider.trim() : "";
 	if (!virtualProvider) return { ok: false, error: "缺少 virtualProvider" };
 	if (!Array.isArray(raw?.models) || raw.models.length === 0) return { ok: false, error: "models[] 为空" };
 
 	const models: LoadedModel[] = [];
 	const seenIds = new Set<string>();
-	for (const entry of raw.models as RoutingModelConfig[]) {
+	for (const entry of raw.models as ProviderDegradeModelConfig[]) {
 		const id = typeof entry?.id === "string" ? entry.id.trim() : "";
 		const rawChain = Array.isArray(entry?.chain) ? entry.chain : [];
 		const primaryRef = parseRef(String(rawChain[0] ?? ""));
@@ -186,6 +207,7 @@ export function loadConfig(path: string = defaultConfigPath(), dir: string = age
 
 	// degradePatterns 缺省 / 为空 / 全是空白 → 使用内置默认列表；非空列表完全覆盖默认值
 	const patterns = compileDegradePatterns(Array.isArray(raw.degradePatterns) ? (raw.degradePatterns as string[]) : undefined);
+	const patternMatcher = compilePatternMatcher(patterns);
 
 	const configuredStateFile =
 		typeof raw.stateFile === "string" && raw.stateFile.trim() ? raw.stateFile.trim() : undefined;
@@ -198,12 +220,15 @@ export function loadConfig(path: string = defaultConfigPath(), dir: string = age
 		ok: true,
 		loaded: {
 			virtualProvider,
-			configPath: path,
-			stateFile: configuredStateFile ? expandPath(configuredStateFile, dir) : defaultStateFile(dir),
+			configPath: env.path,
+			stateFile: configuredStateFile
+				? expandPath(configuredStateFile, env.agentDir, env.home)
+				: defaultStateFile(env.agentDir),
 			defaultDegradeMs,
 			maxDegradeMs,
 			transcriptNotice: raw.transcriptNotice !== false,
 			patterns,
+			patternMatcher,
 			resetRe: compileResetPattern(typeof raw.resetPattern === "string" ? raw.resetPattern : undefined),
 			models,
 		},

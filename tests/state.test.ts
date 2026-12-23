@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -234,4 +234,19 @@ test("状态文件为人类可读 JSON（缩进 2 + 末尾换行）", () => {
 	const raw = readFileSync(path, "utf8");
 	assert.ok(raw.endsWith("}\n"));
 	assert.ok(raw.includes('\n  "version": 1'));
+});
+
+test("clearEntry：写入失败时返回 ok:false 与错误信息，不抛异常", () => {
+	const parent = mkdtempSync(join(tmpdir(), "pf-state-"));
+	const path = join(parent, "state.json");
+	writeFileSync(path, JSON.stringify({ version: 1, degraded: { volcengine: entry() } }), "utf8");
+	chmodSync(parent, 0o555);
+	try {
+		const result = clearEntry(path, "volcengine", NOW);
+		assert.equal(result.ok, false);
+		assert.ok(result.error, "写入失败应带回错误原因");
+		assert.deepEqual(readdirSync(parent), ["state.json"], "失败后原文件保留、不遗留 tmp 文件");
+	} finally {
+		chmodSync(parent, 0o755);
+	}
 });
