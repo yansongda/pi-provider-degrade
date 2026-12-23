@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.5.0 - 2026-12-23
+
+链路项不可用也会降级：当前档位模型不存在或未配置凭证时逐档推进并逐档提示；转录条目契约收紧为按事件种类判别，notify 与条目由同一份数据渲染。
+
+### 功能
+
+- `route()` 新增探活路径：当前档位模型不可用（目录查不到 / 未配置凭证）时逐档推进到下一个可用档位，每跳一档写状态（`reason: "unavailable"`，窗口用 `defaultDegradeMs`）+ 一条 notify + 一条转录条目；一次请求可连推多档，状态窗口内不重复提示，窗口过期后重新探活；链路里一个可用模型都没有时不写状态，交回兜底 / 回落主用（`src/router.ts`）
+- 不可用原因分两种并分别提示：目录查不到 →「模型不存在，检查拼写/大小写」，目录里有但无凭证 →「未配置凭证」（`src/constants.ts`、`src/router.ts`、`src/ui.ts`）
+- 新增不可用文案模板 `unavailableNotice`：`⚠ <provider/id> 不可用（<原因>）→ <徽标> <目标> · <时间> 恢复`，notify 与转录条目同句（`src/constants.ts`、`src/ui.ts`）
+- 不可用条目展开后给出「不可用项: …」清单与修复提示「修好配置后可 /provider-degrade reset 立即回到主用」（`src/ui.ts`、`src/constants.ts`）
+
+### 变更
+
+- BREAKING: 转录条目 `RouteEntryData` 改为五元判别联合（`degrade` / `manual` / `unavailable` / `recover` / `error`），每种只带自己需要的字段且均必填；历史会话文件里的旧 `manual` / `unavailable` 条目不再按新类型渲染，配置无需迁移（`src/transcript.ts`、`src/constants.ts`）
+- BREAKING: `degrade` 条目的 `trigger` 收窄为 `retry` / `settle`（删除 `DEGRADE_TRIGGER.MANUAL`）；手动降级改由 `kind: "manual"` 条目表达，删除占位文案 `MANUAL_DEGRADE_NOTE`（`src/constants.ts`、`src/router.ts`）
+- `/provider-degrade status` 里 `reason: "unavailable"` 展示为「模型不可用」（`src/ui.ts`、`src/constants.ts`）
+- 手动降级的转录条目不再提示展开、也不再有可展开详情（`src/ui.ts`）
+
+### 修复
+
+- 页脚与 `/provider-degrade status` 在状态档位本身不可用（如手动降到 ① 而 ① 未配置凭证）时展示 `decideRoute` 的实际兜底档位（status 追加 `实际:` 行），状态文件保持原档位不改写（`src/router.ts`、`src/route-policy.ts`、`src/ui.ts`）
+- `message_end`：仅当选中本扩展虚拟模型且响应 provider 等于该模型 `stateKey` 时才做恢复判定（读状态 / 写墓碑）；后备档位的成功响应只刷新页脚，不再读状态文件（`extensions/provider-degrade.ts`）
+- 决策档位与 `resolve` 结果不一致时不再静默丢模型：留一条 `error` 转录条目并回落主用（`src/router.ts`、`src/constants.ts`）
+- `/provider-degrade status` 带多余参数时按未识别子命令提示（`src/command.ts`）
+- 边界加固：`clampLevel` 对空链路不再产出负档位（`src/route-policy.ts`）；`findFailingAssistant` 要求 `errorMessage` 为非空字符串（`src/transcript.ts`）
+- `decideRoute` 同一次决策内每个 `ref` 只探活一次（`src/route-policy.ts`）
+
+### 工程
+
+- 降级判定改为单次扫描：加载时把所有 `degradePatterns` 合并成一个带命名捕获组的正则（`LoadedConfig.patternMatcher`），按配置顺序命中首个 pattern（`src/degrade.ts`、`src/config.ts`、`src/router.ts`）
+- 配置加载拆出纯函数 `buildLoadedConfig(raw, env)`（`expandPath` 增 `home` 入参）；装配层与 router 共用唯一查找实现 `modelOf(cfg, id)`；类型重命名 `RoutingModelConfig` → `ProviderDegradeModelConfig`、`RawRoutingConfig` → `RawProviderDegradeConfig`（`src/config.ts`）
+- 新增 `refAtLevel(chain, level)` 作为档位取引用的唯一入口（`src/route-policy.ts`）
+- 转录条目构造下沉为 `degradeEntry(provider, event, outcome)`，`router.applyDegrade` 入参改判别联合 `DegradeEvent`；A 段与 A2 共用 `commit` / `withEntry` 与同一份状态快照，`catalogOnce` 统一 catalog 探针缓存（`src/transcript.ts`、`src/router.ts`）
+- `ui.degradeLine` → `degradeNotice(data, writeFailed?)`：notify 与转录条目由同一份条目数据渲染；`entryRenderPlan` 降级分支收敛为一段；状态渲染入参抽为 `StatusModelsInput`（`src/ui.ts`）
+- `manualDegrade` 返回 `{ text?: string; kind }`，无回显时不再弹空提示（`src/router.ts`、`extensions/provider-degrade.ts`）
+- 测试：163 → 192 用例，新增 `tests/docs-sync.test.ts`（校验 README 双语与 `examples/README.md` 字段表集合 / 顺序 / 默认值一致）与 A2 各分支、`degradeNotice` / `degradeEntry`、`refAtLevel` 等用例（`tests/`）
+- 文档同步：`README.md` / `README.zh-CN.md`（特性、路由流程图、页脚与五种转录条目）、`examples/README.md`（`contextWindow` / `maxTokens` 拆行、`chain[]` 不可用语义）、`docs/architecture.md`（A2 段、三条触发路径、不变量 7 / 8、`reason` 取值）、`AGENTS.md`
+
 ## 0.4.1 - 2026-12-16
 
 无代码变更：首个经 GitHub Actions（tag → `release.yml`、OIDC Trusted Publishing、`--provenance`）发布的版本，功能与 0.4.0 完全一致。
