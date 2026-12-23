@@ -1,7 +1,7 @@
 /**
  * 降级判定与时间解析（纯函数模块）。
  *
- * - 判定：错误文本按配置的 pattern 做「忽略大小写的子串匹配」，命中即降级
+ * - 判定：错误文本按配置的 pattern 做「忽略大小写的子串匹配」，命中即降级（所有 pattern 合并为一个正则，每次错误只扫描一次）
  * - 时间：从错误文本解析恢复时间（`reset at ...`），失败则用默认时长，并统一钳制到 [1min, maxDegradeMs]
  */
 
@@ -17,8 +17,21 @@ export interface Pattern {
 	re: RegExp;
 }
 
+/** 全部 pattern 的合并匹配器：一次 exec 找到首个命中项，并用 groups 映射回原顺序。 */
+export interface PatternMatcher {
+	re: RegExp;
+	sources: readonly string[];
+}
+
 function escapeRegExp(s: string): string {
 	return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** 把单条 pattern 编译成带命名捕获组的源码片段（纯字母/空格词组加词边界）。 */
+function patternSource(source: string, index: number): string {
+	const escaped = escapeRegExp(source);
+	const body = /^[A-Za-z ]+$/.test(source) ? `\\b${escaped}\\b` : escaped;
+	return `(?<p${index}>${body})`;
 }
 
 /**
@@ -27,6 +40,9 @@ function escapeRegExp(s: string): string {
  * `configured` 为空（或全是空串）时使用内置默认列表，否则**完全覆盖**默认列表。
  * 纯字母/空格组成的项加词边界（`billing` → `\bbilling\b`），避免命中 `rebilling` 之类的无关文案；
  * 含 `_`、数字、驼峰的项（错误码）按原样匹配。
+ *
+ * 返回的 `Pattern.re` 保留单条匹配语义（便于单测）；`compilePatternMatcher` 额外生成合并匹配器，
+ * 供 `parseDegradeWith` 每次错误只扫描一次文本（避免 24 条正则逐条扫描）。
  */
 export function compileDegradePatterns(configured?: readonly string[]): Pattern[] {
 	const provided = (configured ?? [])
@@ -41,10 +57,42 @@ export function compileDegradePatterns(configured?: readonly string[]): Pattern[
 	});
 }
 
+/** 编译合并匹配器；`patterns` 为空时返回 undefined（调用方回落「不命中」）。 */
+export function compilePatternMatcher(patterns: readonly Pattern[]): PatternMatcher | undefined {
+	if (patterns.length === 0) return undefined;
+	const sources = patterns.map((p) => p.source);
+	const re = new RegExp(patterns.map((p, i) => patternSource(p.source, i)).join("|"), "i");
+	return { re, sources };
+}
+
 /** 返回第一个命中的 pattern（顺序即优先级）；`text` 为空时返回 undefined。 */
 export function parseDegrade(patterns: readonly Pattern[], text: string | undefined): Pattern | undefined {
 	if (!text) return undefined;
-	return patterns.find((p) => p.re.test(text));
+	for (const pattern of patterns) {
+		pattern.re.lastIndex = 0;
+		if (pattern.re.test(text)) return pattern;
+	}
+	return undefined;
+}
+
+/**
+ * 合并匹配器版本：一次扫描返回首个命中的 pattern（顺序即优先级）。
+ * 命中项通过命名捕获组 `p<下标>` 反查，因此仍严格按 `patterns` 的顺序返回。
+ * `matcher.re` 不带 g/y 标记，可重复调用。
+ */
+export function parseDegradeWith(
+	matcher: PatternMatcher | undefined,
+	patterns: readonly Pattern[],
+	text: string | undefined,
+): Pattern | undefined {
+	if (!text || !matcher) return undefined;
+	matcher.re.lastIndex = 0;
+	const match = matcher.re.exec(text);
+	if (!match?.groups) return undefined;
+	for (let i = 0; i < patterns.length; i++) {
+		if (match.groups[`p${i}`] !== undefined) return patterns[i];
+	}
+	return undefined;
 }
 
 /** 编译 reset 正则；非法正则或空串时回落默认。返回的正则不带 `g`/`y` 标记。 */

@@ -25,9 +25,9 @@ import {
 	type NotifyKind,
 	type UnavailableReason,
 } from "./constants.ts";
-import { clampDegradeMs, parseDegrade, parseResetTs } from "./degrade.ts";
-import { refOf, refText, type ModelRef } from "./model-ref.ts";
-import { clampLevel, decideRoute, levelOfRef, type RouteReason } from "./route-policy.ts";
+import { clampDegradeMs, parseDegradeWith, parseResetTs } from "./degrade.ts";
+import { type ModelRef, refOf, refText } from "./model-ref.ts";
+import { clampLevel, decideRoute, effectiveLevelFor, levelOfRef, refAtLevel, type RouteReason } from "./route-policy.ts";
 import { activeEntryOf, type DegradeEntry, type StateFile } from "./state.ts";
 import { degradeEntry, type DegradeEvent, type RouteEntryData } from "./transcript.ts";
 import {
@@ -116,6 +116,13 @@ export function createRouter<M extends PhysicalModel, TLevel extends string>(
 		return clampLevel(entry.level, model.chain.length);
 	}
 
+	/** 状态档位不可用时的实际兜底档位：仅用于展示，不写状态；档位 0 / 档位可用时返回 undefined。 */
+	function effectiveLevel(model: LoadedModel, level: number, isAvailable: (ref: ModelRef) => boolean): number | undefined {
+		if (level <= 0) return undefined;
+		const effective = effectiveLevelFor(model.chain, level, isAvailable);
+		return effective === level ? undefined : effective;
+	}
+
 	/** 降级时长：优先解析错误里的 reset 时间，否则用默认值；统一钳制到 [1min, maxDegradeMs]。 */
 	function degradeUntil(errorText: string, now: number): number {
 		return (
@@ -164,15 +171,21 @@ export function createRouter<M extends PhysicalModel, TLevel extends string>(
 		const snapshot = state ?? ports.readState();
 		const level = activeLevel(model, snapshot, now);
 		const recovery = earliestRecovery(model, snapshot, now);
+		// 状态档位不可用（手动降到 ① 而 ① 无凭证等）时，页脚跟随 decideRoute 的实际兜底档位展示，
+		// 避免「实际请求 ⓪、页脚却显示 ①」的误导；状态文件不改写。
+		// 页脚是热路径，探活只覆盖「当前档位 + 更早档位」（真正会被 decideRoute 选中的候选），不查整条链。
+		const effective = effectiveLevel(model, level, (ref) => !!ports.resolve(ref));
+		const shownLevel = effective ?? level;
+		const shownRef = refAtLevel(model.chain, shownLevel);
 		ports.setStatus(
-			level > 0 && recovery
+			shownLevel > 0 && recovery
 				? footerDegraded({
-					level,
-					target: refText(model.chain[level]),
+					level: shownLevel,
+					target: refText(shownRef),
 					provider: recovery.provider,
 					until: recovery.until,
 				})
-				: footerActive(refText(model.chain[0]), level),
+				: footerActive(refText(shownRef), shownLevel),
 		);
 	}
 
@@ -212,7 +225,7 @@ export function createRouter<M extends PhysicalModel, TLevel extends string>(
 			const data = degradeEntry(
 				model.stateKey,
 				event,
-				{ level: entry.level, until: entry.until, to: refText(model.chain[clampLevel(entry.level, model.chain.length)]) },
+				{ level: entry.level, until: entry.until, to: refText(refAtLevel(model.chain, entry.level)) },
 			);
 			ports.notify(degradeNotice(data, !!applied.writeError), NOTIFY_KIND.WARNING);
 			ports.append(data);
@@ -222,7 +235,7 @@ export function createRouter<M extends PhysicalModel, TLevel extends string>(
 	}
 
 	function applyFailure(model: LoadedModel, failure: FailureInfo, snapshot?: StateSnapshot): DegradeEntry | undefined {
-		const hit = parseDegrade(cfg.patterns, failure.errorText);
+		const hit = parseDegradeWith(cfg.patternMatcher, cfg.patterns, failure.errorText);
 		if (!hit) return undefined;
 
 		const now = snapshot?.now ?? ports.now();
@@ -298,8 +311,8 @@ export function createRouter<M extends PhysicalModel, TLevel extends string>(
 			//     每跳一档各发一条提示与转录条目；探活复用 resolveOnce 的 memo（一次请求内每个 ref 只查一次）。
 			//     当前档位之后一个可用模型都没有时不写状态（不把状态指向不可用档位），交回 decideRoute 兜底 / 回落主用。
 			while (level < model.chain.length - 1) {
-				const ref = model.chain[level];
-				if (!ref || resolveOnce(ref)) break;
+				const ref = refAtLevel(model.chain, level);
+				if (resolveOnce(ref)) break;
 				let ahead = false;
 				for (let i = level + 1; i < model.chain.length; i++) {
 					const candidate = model.chain[i];
@@ -343,6 +356,13 @@ export function createRouter<M extends PhysicalModel, TLevel extends string>(
 						: request.thinkingLevel;
 					return { model: picked, thinkingLevel };
 				}
+				// 决策与派发之间理论上不应出现探针与解析结果不一致；真出现时仍视为探针失败，
+				// 兜到下面回落主用并留一条 error 转录，而不是让请求静默丢模型。
+				ports.append({
+					kind: ENTRY_KIND.ERROR,
+					provider: model.stateKey,
+					message: MESSAGES.routeResolveMismatch(refText(decision.ref)),
+				});
 			}
 
 			// E. 都没有凭证：返回主用对象，让 Pi 报出真实错误
@@ -390,15 +410,40 @@ export function createRouter<M extends PhysicalModel, TLevel extends string>(
 	}
 
 	function statusLines(input: { selection?: string; unknown?: string }): string[] {
+		const now = ports.now();
+		const selection = ports.selection();
+		const model =
+			selection && selection.provider === cfg.virtualProvider ? modelOf(cfg, selection.id) : undefined;
+		const isProviderAvailable = model
+			? (provider: string): boolean => {
+					for (const ref of model.chain) {
+						if (ref.provider === provider && ports.resolve(ref)) return true;
+					}
+					return false;
+				}
+			: undefined;
+		// 配置了多个虚拟模型但未选中任何本扩展模型时，降级中的模型仍需提示实际兜底档位：
+		// 用「所有链路里任一物理模型可用」作为兜底探针（避免逐模型重复探活）。
+		const fallbackAvailable =
+			isProviderAvailable ??
+			((provider: string): boolean => {
+				for (const candidate of cfg.models) {
+					for (const ref of candidate.chain) {
+						if (ref.provider === provider && ports.resolve(ref)) return true;
+					}
+				}
+				return false;
+			});
 		return renderStatusLines({
 			virtualProvider: cfg.virtualProvider,
 			models: cfg.models,
 			state: ports.readState(),
-			now: ports.now(),
+			now,
 			configPath: cfg.configPath,
 			stateFile: cfg.stateFile,
 			selection: input.selection,
 			unknown: input.unknown,
+			isProviderAvailable: fallbackAvailable,
 		});
 	}
 
@@ -413,7 +458,7 @@ export function createRouter<M extends PhysicalModel, TLevel extends string>(
 		// 状态真的变了 → ⚠ 通知 + 转录条目已把结果说清，命令不再重复回显
 		if (changed) return { kind: NOTIFY_KIND.INFO };
 		// 没变化 = 盘上已有更深的活跃档位（单调合并保留它）→ 如实回显实际生效的档位与时间
-		const current = model.chain[clampLevel(entry.level, model.chain.length)];
+		const current = refAtLevel(model.chain, entry.level);
 		return {
 			text: deeperLevelKeptLine({ level: entry.level, to: refText(current), until: entry.until }),
 			kind: NOTIFY_KIND.INFO,

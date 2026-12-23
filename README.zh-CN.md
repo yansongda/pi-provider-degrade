@@ -53,7 +53,8 @@ pi list
 | `models[].name` | - | `models[].id` |  `/model` 列表里显示的名字（非字符串时忽略） |
 | `models[].thinkingLevels` | - | 全部档位 | 选择时可用的思考档位（非数组或过滤后为空时回落全部档位） |
 | `models[].input` | - | 宿主默认（text + image） | 声明该虚拟模型接受的输入类型，仅 `text` / `image` 有效（其他值丢弃、去重）；不声明则不下发该字段 |
-| `models[].contextWindow` / `maxTokens` | - | 未声明 | 首个响应前展示的限值（非正数时忽略） |
+| `models[].contextWindow` | - | 未声明 | 首个响应前展示的限值（非正数时忽略） |
+| `models[].maxTokens` | - | 未声明 | 首个响应前展示的限值（非正数时忽略） |
 | `models[].chain[]` | ✅ | - | 链路：`chain[0]` 为主用，其后按顺序作为后备（`provider/id`）；`chain[0]` 非法直接报错，后续非法项被静默忽略；不得指向本扩展注册的虚拟模型（`chain[0]` 报错、后续项忽略）；**建议链路总长 ≤ 5**（业界网关默认上限，链过长会让一次故障在多个 provider 上依次付出失败代价） |
 | `degradePatterns[]` | - | 内置 24 项 | 命中即降级的关键词（忽略大小写；非空列表**完全覆盖**默认值，留空/全空白则回落内置默认） |
 | `resetPattern` | - | 内置正则 | 从错误文本解析恢复时间的正则（第 1/2 组为日期/时间，第 3 组可选时区） |
@@ -139,7 +140,7 @@ pi list
 
 当前档位模型不可用（`chain` 里写错模型名，或该 provider 未配置凭证）时，`route()` 会逐档推进到下一个可用档位：每跳一档写一次状态（`reason: "unavailable"`，窗口用 `defaultDegradeMs`）、发一条 notify 与转录条目；提示会点名不可用的 `provider/id` 并区分「模型不存在，检查拼写/大小写」与「未配置凭证」。窗口内不重复提示，窗口过期后自动重新探活主用；修好配置后可用 `/provider-degrade reset` 立即回到主用。链路里一个可用模型都没有时不写状态，直接回落主用让 Pi 报出真实错误。
 
-页脚常驻显示**当前选中模型**的目标物理模型（档位 0 时为 `⓪ volcengine/…`；降级中为 `① workbuddy/… · volcengine 2026-10-28 23:59 恢复`，徽标即链路档位，时间取该链路仍活跃条目里**最早恢复**的那条、前面的 provider 即该窗口所属方；所有时间统一 `YYYY-MM-DD HH:mm`），其它模型的降级信息由 `/provider-degrade status` 全量展示；转录条目前缀为 `[pi-provider-degrade]`，共五种可见条目：降级（`kind: "degrade"`，含受限 provider `from`、原因 `reason` 与触发路径 `trigger`（`retry` / `settle`）；文案与 notify 同一句）、手动降级（`kind: "manual"`，由 `/provider-degrade degrade` 写入；文案与 notify 同一句）、不可用（`kind: "unavailable"`，点名不可用的 `provider/id` 与原因代码 `reason`（`missing` / `noauth`），展开给出清单与修复提示；文案与 notify 同一句）、恢复（`kind: "recover"`；文案与 notify 同一句）、路由异常（`kind: "error"`，回落链路第一个 provider 但把异常留在转录里便于排查）。
+页脚常驻显示**当前选中模型**的目标物理模型（档位 0 时为 `⓪ volcengine/…`；降级中为 `① workbuddy/… · volcengine 2026-10-28 23:59 恢复`，徽标即链路档位，时间取该链路仍活跃条目里**最早恢复**的那条、前面的 provider 即该窗口所属方；所有时间统一 `YYYY-MM-DD HH:mm`；若状态档位本身不可用（如手动降到 ① 而 ① 未配置凭证），页脚会展示实际会派发的兜底档位，`/provider-degrade status` 也会追加 `实际:` 一行提示，状态文件保持原档位不变），其它模型的降级信息由 `/provider-degrade status` 全量展示；转录条目前缀为 `[pi-provider-degrade]`，共五种可见条目：降级（`kind: "degrade"`，含受限 provider `from`、原因 `reason` 与触发路径 `trigger`（`retry` / `settle`）；文案与 notify 同一句）、手动降级（`kind: "manual"`，由 `/provider-degrade degrade` 写入；文案与 notify 同一句）、不可用（`kind: "unavailable"`，点名不可用的 `provider/id` 与原因代码 `reason`（`missing` / `noauth`），展开给出清单与修复提示；文案与 notify 同一句）、恢复（`kind: "recover"`；文案与 notify 同一句）、路由异常（`kind: "error"`，回落链路第一个 provider 但把异常留在转录里便于排查）。
 
 ## 开发
 

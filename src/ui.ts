@@ -19,7 +19,7 @@ import {
 } from "./constants.ts";
 import { formatClock } from "./degrade.ts";
 import { refText } from "./model-ref.ts";
-import { clampLevel } from "./route-policy.ts";
+import { clampLevel, effectiveLevelFor, refAtLevel } from "./route-policy.ts";
 import { activeEntryOf, type DegradeEntry, type StateFile } from "./state.ts";
 import type { DegradedEntry, RouteEntryData } from "./transcript.ts";
 
@@ -119,15 +119,17 @@ export function describeModel(input: {
 	model: LoadedModel;
 	active?: DegradeEntry;
 	stale?: DegradeEntry;
+	/** 当前时刻的档位可用性探针；传入时若状态档位不可用，追加「实际」兜底档位。 */
+	isProviderAvailable?: (provider: string) => boolean;
 }): string[] {
-	const { virtualProvider, model, active, stale } = input;
+	const { virtualProvider, model, active, stale, isProviderAvailable } = input;
 	const level = active ? clampLevel(active.level, model.chain.length) : 0;
-	const currentRef = model.chain[level];
+	const currentRef = refAtLevel(model.chain, level);
 	const status = active
 		? MESSAGES.stateAt(levelBadge(level), refText(currentRef))
 		: stale && stale.level > 0
-			? MESSAGES.stateExpired(model.chain[0].provider)
-			: MESSAGES.stateAt(levelBadge(0), refText(model.chain[0]));
+			? MESSAGES.stateExpired(refAtLevel(model.chain, 0).provider)
+			: MESSAGES.stateAt(levelBadge(0), refText(refAtLevel(model.chain, 0)));
 
 	const lines = [
 		`${virtualProvider}/${model.config.id}`,
@@ -136,6 +138,15 @@ export function describeModel(input: {
 	];
 	if (active) {
 		lines.push(MESSAGES.describeReason({ reason: reasonText(active.reason), untilText: formatClock(active.until) }));
+		// 状态档位本身不可用（手动降到 ① 而 ① 无凭证等）：describeRoute 会向前兜底，
+		// 状态行仍忠实展示状态档位，这里额外把实际会派发的档位告诉用户。
+		if (isProviderAvailable && level > 0 && !isProviderAvailable(currentRef.provider)) {
+			const effective = effectiveLevelFor(model.chain, level, (ref) => isProviderAvailable(ref.provider));
+			if (effective !== level) {
+				const effectiveRef = refAtLevel(model.chain, effective);
+				lines.push(MESSAGES.describeEffective({ badge: levelBadge(effective), ref: refText(effectiveRef) }));
+			}
+		}
 	}
 	return lines;
 }
@@ -150,13 +161,8 @@ export function commandStatusHeader(input: { selection?: string; configPath: str
 	];
 }
 
-/**
- * `/provider-degrade status` 的完整输出（头部 + 每个虚拟模型的链路与降级状态）。
- *
- * 纯投影：`state` / `now` / 路径都由调用方传入，router 只负责读取与转发；
- * 过期窗口（`stale` 直接传盘上条目）的展示留在 `describeModel`。
- */
-export function renderStatusLines(input: {
+/** `/provider-degrade status` 的完整输入（state / now / 路径 / 选中模型都由调用方传入）。 */
+export interface StatusModelsInput {
 	virtualProvider: string;
 	models: readonly LoadedModel[];
 	state: StateFile;
@@ -166,7 +172,21 @@ export function renderStatusLines(input: {
 	selection?: string;
 	/** 未识别的子命令原文（供提示） */
 	unknown?: string;
-}): string[] {
+	/**
+	 * 当前时刻的档位可用性探针（按 `provider` 判断）。
+	 * 传入时，状态档位不可用的模型会额外给出「实际生效」的兜底档位；不传则保持纯状态投影。
+	 */
+	isProviderAvailable?: (provider: string) => boolean;
+}
+
+/**
+ * `/provider-degrade status` 的完整输出（头部 + 每个虚拟模型的链路与降级状态）。
+ *
+ * 纯投影：`state` / `now` / 路径都由调用方传入，router 只负责读取与转发；
+ * 过期窗口（`stale` 直接传盘上条目）的展示留在 `describeModel`。
+ * `isProviderAvailable` 可选：传入时额外展示状态档位不可用时的实际兜底档位。
+ */
+export function renderStatusLines(input: StatusModelsInput): string[] {
 	const lines = commandStatusHeader({
 		selection: input.selection,
 		configPath: input.configPath,
@@ -180,6 +200,7 @@ export function renderStatusLines(input: {
 				model,
 				active: activeEntryOf(input.state, model.stateKey, input.now),
 				stale: input.state.degraded[model.stateKey],
+				isProviderAvailable: input.isProviderAvailable,
 			}),
 		);
 	}

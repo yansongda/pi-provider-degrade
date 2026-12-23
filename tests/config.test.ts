@@ -40,6 +40,7 @@ test("合法最小配置：默认路径与链路解析", () => {
 	assert.equal(result.loaded.maxDegradeMs, MAX_DEGRADE_MS);
 	assert.equal(result.loaded.transcriptNotice, true);
 	assert.equal(result.loaded.patterns.length > 0, true);
+	assert.ok(result.loaded.patternMatcher, "合并匹配器随 patterns 一并编译");
 	assert.equal(result.loaded.resetRe.source, DEFAULT_RESET_PATTERN);
 });
 

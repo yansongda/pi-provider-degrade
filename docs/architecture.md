@@ -89,7 +89,7 @@ A→E 依次执行，前一步给出可用模型就返回：
 
 ### 3.4 恢复
 
-`pi.on("message_end")` 收到成功的 assistant 响应（非 `error` / `aborted`，且 provider 属于本扩展管理的链路）时调用 `notePrimarySuccess`：若盘上条目 `level > 0` 且窗口已过期，则写 `level: 0, reason: "recovered"` **墓碑**并提示一次恢复。
+`pi.on("message_end")` 收到成功的 assistant 响应（非 `error` / `aborted`，且 provider 属于本扩展管理的链路）时：仅当**当前选中的是本扩展虚拟模型**且 `message.provider === 该模型的 stateKey` 时调用 `notePrimarySuccess`；其余链路成员的成功响应只调用 `refreshStatus()`（内部按 `lastStatus` 去重，不读状态文件）。`notePrimarySuccess` 在盘上条目 `level > 0` 且窗口已过期时写 `level: 0, reason: "recovered"` **墓碑**并提示一次恢复。
 
 `session_start` 与 `model_select` 事件只负责刷新页脚（`refreshStatus`）。`notePrimarySuccess` 在一次已读快照内完成恢复判定与页脚刷新（装配层不再二次读状态/二次刷新）；并发下若他进程刚写入更深的活跃条目，单调合并会保留它，此时不重复发「已恢复」提示。
 
@@ -121,7 +121,7 @@ A→E 依次执行，前一步给出可用模型就返回：
 5. 受限方 provider 按失败模型反查（`chain[失败下标].provider`）：档位 ≥ 1 时它不是状态键，报错文案必须显示真正受限的那一方。
 6. 手动 `/provider-degrade degrade` 只推进到第 1 档；状态未变化时不重复回显（反馈由降级通知承担）。
 7. 不可用推进不得把状态指向不可用档位：链路里（当前档位及之后）一个可用模型都没有时不写状态，交回 `decideRoute` 向前兜底 / 回落主用；逐档推进时每档各发一条提示（不合并）。
-8. 已知边界：状态档位不可用但更浅档位可用（如手动降到 ① 而 ① 无凭证）时，`decideRoute` 向前兜底回到 ⓪，但状态与页脚仍显示 ①（`refreshStatus` 不探活；要彻底修正需给它加探活）。
+8. 状态档位不可用但更浅档位可用（如手动降到 ① 而 ① 无凭证）时，`decideRoute` 向前兜底回到 ⓪；页脚与 `/provider-degrade status` 会探活并展示**实际生效**的兜底档位（状态行仍忠实展示状态档位，status 追加 `实际:` 行），状态文件中的档位不被改写。页脚探活只覆盖「当前档位 + 更早档位」，不做全链路探活。
 
 ## 5. 状态文件契约
 
@@ -179,7 +179,7 @@ A→E 依次执行，前一步给出可用模型就返回：
 `ok: false` 时扩展**完全禁用路由**：只在 `session_start` 提示原因、`/provider-degrade` 回显原因，不注册任何虚拟模型。
 
 - `chain[1..]` 中的非法项被**静默丢弃**（`chain[0]` 已保证合法，链路长度至少 1）。
-- `degradePatterns`：非空列表**完全覆盖**内置默认；缺省/空/全空白回落默认。纯字母词组项自动加词边界以减少误判。
+- `degradePatterns`：非空列表**完全覆盖**内置默认；缺省/空/全空白回落默认。纯字母词组项自动加词边界以减少误判。加载时把所有 pattern 合并为一个带命名捕获组的正则（`LoadedConfig.patternMatcher`），错误文本只扫描一次即可按配置顺序命中首个 pattern。
 - 时长：`resetPattern` 解析不到恢复时间时用 `defaultDegradeMs`；所有时长（默认值 / 手动降级 / 解析出的恢复时间）统一钳制到 `[1min, maxDegradeMs]`。`maxDegradeMs` 低于 1min 时按 1min 处理（下限优先）；配置加载时就把 `maxDegradeMs` 抬到下限，避免「硬上限」与下限互相矛盾。
 - `transcriptNotice: false` 时不追加转录条目（通知与页脚不受影响）。
 

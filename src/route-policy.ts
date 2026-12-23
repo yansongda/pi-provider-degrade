@@ -43,7 +43,20 @@ export function levelOfRef(chain: readonly ModelRef[], ref: string): number {
  */
 export function clampLevel(level: number, chainLength: number): number {
 	const raw = Number.isFinite(level) ? Math.trunc(level) : 0;
-	return Math.min(Math.max(raw, 0), chainLength - 1);
+	const max = Math.max(Math.trunc(chainLength) - 1, 0);
+	return Math.min(Math.max(raw, 0), max);
+}
+
+/**
+ * 取链路中经钳制后的档位引用；空链路返回 undefined（非空元组重载直接得到 ModelRef）。
+ *
+ * 档位读取的唯一入口：状态文件里的 `level` 可能被外部改写，任何 `chain[level]` 访问都应经过这里。
+ */
+export function refAtLevel(chain: readonly [ModelRef, ...ModelRef[]], level: number): ModelRef;
+export function refAtLevel(chain: readonly ModelRef[], level: number): ModelRef | undefined;
+export function refAtLevel(chain: readonly ModelRef[], level: number): ModelRef | undefined {
+	if (chain.length === 0) return undefined;
+	return chain[clampLevel(level, chain.length)];
 }
 
 /**
@@ -55,11 +68,21 @@ export function clampLevel(level: number, chainLength: number): number {
  * 5. 都不可用 → undefined（由调用方回落主用 / 抛错）
  */
 export function decideRoute(input: RouteInput): RouteDecision | undefined {
-	const { chain, reason, failedRef, previousRef, isAvailable } = input;
+	const { chain, reason, failedRef, previousRef } = input;
 	if (chain.length === 0) return undefined;
 
 	const level = clampLevel(input.level, chain.length);
 	const current = chain[level];
+	/** 同一次决策内每个 ref 只探测一次：`isAvailable` 可能触达宿主注册表，避免重复查询。 */
+	const probed = new Map<string, boolean>();
+	const isAvailable = (ref: ModelRef): boolean => {
+		const key = refText(ref);
+		const cached = probed.get(key);
+		if (cached !== undefined) return cached;
+		const available = input.isAvailable(ref);
+		probed.set(key, available);
+		return available;
+	};
 
 	if (reason === "retry") {
 		if (failedRef && levelOfRef(chain, failedRef) === level && isAvailable(current)) {
@@ -80,4 +103,21 @@ export function decideRoute(input: RouteInput): RouteDecision | undefined {
 		if (isAvailable(ref)) return { level: i, ref, keepThinkingLevel: false };
 	}
 	return undefined;
+}
+
+/**
+ * 展示用的「实际生效档位」：状态档位本身可用时原样返回；不可用时按 `decideRoute` 的兜底规则
+ * （先向后、再向前）给出真正会派发的档位；整条链路都不可用则回 0（与调用方回落主用一致）。
+ *
+ * 只用于页脚与 `/provider-degrade status` 的展示，不改变状态文件里的档位。
+ */
+export function effectiveLevelFor(
+	chain: readonly ModelRef[],
+	level: number,
+	isAvailable: (ref: ModelRef) => boolean,
+): number {
+	if (chain.length === 0) return 0;
+	const clamped = clampLevel(level, chain.length);
+	if (clamped === 0) return 0;
+	return decideRoute({ chain, level: clamped, reason: "user", isAvailable })?.level ?? 0;
 }

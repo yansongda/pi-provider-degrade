@@ -199,6 +199,26 @@ test("describeModel：档位越界时按 clamp 后的实际档位显示徽标", 
 	assert.equal(lines[2], "  状态: ① workbuddy/deepseek-v4.1-flash");
 });
 
+test("describeModel：状态档位不可用 → 追加实际兜底档位；可用时不追加", () => {
+	const lines = describeModel({
+		virtualProvider: "yansongda",
+		model: MODEL,
+		active: ACTIVE,
+		isProviderAvailable: (provider) => provider === "volcengine",
+	});
+	assert.equal(lines.length, 5);
+	assert.equal(lines[2], "  状态: ① workbuddy/deepseek-v4.1-flash");
+	assert.equal(lines[4], "  实际: ⓪ volcengine/deepseek-v4.1-flash");
+
+	const available = describeModel({
+		virtualProvider: "yansongda",
+		model: MODEL,
+		active: ACTIVE,
+		isProviderAvailable: () => true,
+	});
+	assert.equal(available.length, 4, "档位可用时不追加实际档位");
+});
+
 test("commandStatusHeader：含配置与状态文件路径", () => {
 	const lines = commandStatusHeader({
 		selection: "yansongda/deepseek-v4.1-flash",

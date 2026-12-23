@@ -517,6 +517,24 @@ test("message_end：成功响应后刷新页脚（链路内 provider 都算；�
 	assert.equal(status.length, before, "文案未变不重复写页脚");
 });
 
+test("message_end：选中非本扩展模型时，链路内 provider 的成功响应不读状态 / 不刷新页脚", async () => {
+	const dir = makeAgentDir({
+		config: CONFIG,
+		state: { version: 1, degraded: { volcengine: { level: 1, until: Date.now() - 1000, reason: "AccountQuotaExceeded", at: Date.now() - 3_600_000 } } },
+	});
+	const captured = await loadExtension(dir);
+	const { ctx, notifications, status } = makeCtx();
+	ctx.model = { provider: "volcengine", id: "deepseek-v4.1-flash" };
+
+	captured.handlers.get("message_end")?.(
+		{ message: { role: "assistant", provider: "volcengine", model: "deepseek-v4.1-flash", stopReason: "endTurn" } },
+		ctx,
+	);
+	assert.equal(notifications.length, 0, "非虚拟模型选中时不触发恢复墓碑");
+	assert.equal(status.length, 0, "非虚拟模型选中时不刷新页脚");
+	assert.equal(readDegraded(dir).degraded.volcengine?.level, 1, "状态不被改写");
+});
+
 test("链路项不可用：chain[0] 拼错（目录查不到）→ 走备用 + 写状态 + 通知 + 转录条目 + 页脚", async () => {
 	const dir = makeAgentDir({ config: CONFIG });
 	const captured = await loadExtension(dir);

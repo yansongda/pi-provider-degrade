@@ -15,7 +15,8 @@ export const EXTENSION_NAME = "provider-degrade";
 /** 页脚常驻状态的键（`ctx.ui.setStatus` 的第一个参数）。 */
 export const STATUS_KEY = EXTENSION_NAME;
 /** 转录条目类型（`pi.appendEntry` / `registerEntryRenderer` 的 customType）。 */
-export const ENTRY_TYPE = EXTENSION_NAME;export const COMMAND_NAME = "provider-degrade";
+export const ENTRY_TYPE = EXTENSION_NAME;
+export const COMMAND_NAME = "provider-degrade";
 export const COMMAND_USAGE = `/${COMMAND_NAME} [status | degrade [时长] | reset | reload]`;
 /** 用户文案里的来源前缀（包名；转录条目与「未启用」提示共用）。 */
 export const CHAIN_PREFIX = "[pi-provider-degrade]";
@@ -169,6 +170,14 @@ export const MAX_ERROR_DISPLAY_CHARS = 600;
 /** 状态文件写入失败时追加到降级提示后的说明（仅 notify 传，转录条目不带）。 */
 export const WRITE_FAILED_SUFFIX = "；状态写入失败，仅本进程生效";
 
+/** 降级类通知的公共字段：徽标、目标、已格式化恢复时间，以及仅 notify 需要的写失败说明。 */
+interface NoticeBase {
+	badge: string;
+	to: string;
+	untilText: string;
+	writeFailed?: boolean;
+}
+
 export const MESSAGES = {
 	// --- 启动 / 未启用 ---
 	/** 配置加载失败：扩展未启用（notify，error）。 */
@@ -178,13 +187,13 @@ export const MESSAGES = {
 
 	// --- 运行时：降级 / 恢复 ---
 	/** 降级文案：notify 与转录条目共用同一句（`writeFailed` 仅 notify 传，追加「仅本进程生效」说明）。 */
-	quotaLimited: (p: { provider: string; reason: string; badge: string; to: string; untilText: string; writeFailed?: boolean }) =>
+	quotaLimited: (p: NoticeBase & { provider: string; reason: string }) =>
 		`⚠ ${p.provider} 额度受限（${p.reason}）→ ${p.badge} ${p.to} · ${p.untilText} 恢复${p.writeFailed ? WRITE_FAILED_SUFFIX : ""}`,
 	/** 手动降级文案（`/provider-degrade degrade`）：同样被 notify 与转录条目共用；没有「受限原因」可述，故不套用上面那句。 */
-	manualDegradeNotice: (p: { provider: string; badge: string; to: string; untilText: string; writeFailed?: boolean }) =>
+	manualDegradeNotice: (p: NoticeBase & { provider: string }) =>
 		`⚠ 手动降级 ${p.provider} → ${p.badge} ${p.to} · ${p.untilText} 恢复${p.writeFailed ? WRITE_FAILED_SUFFIX : ""}`,
 	/** 链路项不可用文案：notify 与转录条目共用同一句（句首点名被跳过的 `provider/id`）。 */
-	unavailableNotice: (p: { ref: string; reason: string; badge: string; to: string; untilText: string; writeFailed?: boolean }) =>
+	unavailableNotice: (p: NoticeBase & { ref: string; reason: string }) =>
 		`⚠ ${p.ref} 不可用（${p.reason}）→ ${p.badge} ${p.to} · ${p.untilText} 恢复${p.writeFailed ? WRITE_FAILED_SUFFIX : ""}`,
 	/** 不可用原因：目录里查不到（多半是拼写/大小写）与目录里有但没凭证，处置方式不同，必须分开说。 */
 	unavailableReasonMissing: "模型不存在，检查拼写/大小写",
@@ -201,6 +210,8 @@ export const MESSAGES = {
 	recovered: (provider: string) => `✓ 已恢复到 ${PRIMARY_BADGE} ${provider}`,
 	/** 路由异常（已回到档位 0）的转录条目文案。 */
 	routeError: (provider: string) => `⚠ 路由异常（已回到 ${PRIMARY_BADGE} ${provider}）`,
+	/** 决策档位与解析结果不一致的异常文案（理论上不出现，兜底留痕）。 */
+	routeResolveMismatch: (ref: string) => `路由决策 ${ref} 解析失败，已回落主用`,
 	/** 全链路不可用且主用也无法回落时的抛错文案。 */
 	unavailable: (primaryRef: string) => `${CHAIN_PREFIX} ${primaryRef} 与全部后备链路均不可用`,
 
@@ -225,6 +236,8 @@ export const MESSAGES = {
 	notSelected: "（未选择）",
 	describeLink: (chainText: string) => `  链路: ${chainText}`,
 	describeState: (status: string) => `  状态: ${status}`,
+	/** 活跃档位不可用（模型不存在 / 未配置凭证）时，实际会派发的兜底档位。 */
+	describeEffective: (p: { badge: string; ref: string }) => `  实际: ${p.badge} ${p.ref}`,
 	describeReason: (p: { reason: string; untilText: string }) => `  原因: ${p.reason} · ${p.untilText} 恢复`,
 	/** 链路分隔符（`describeLink` 用）。 */
 	chainSeparator: " → ",

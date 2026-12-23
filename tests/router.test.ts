@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LoadedConfig, LoadedModel } from "../src/config.ts";
 import { DEGRADE_REASON, DEGRADE_TRIGGER, ENTRY_KIND, NOTIFY_KIND, UNAVAILABLE_REASON, type NotifyKind } from "../src/constants.ts";
-import { compileDegradePatterns, compileResetPattern, formatClock } from "../src/degrade.ts";
+import { compileDegradePatterns, compilePatternMatcher, compileResetPattern, formatClock } from "../src/degrade.ts";
 import { parseRef, refText, type ModelRef } from "../src/model-ref.ts";
 import { createRouter, type PhysicalModel, type Router, type RouterPorts } from "../src/router.ts";
 import type { DegradeEntry, StateFile } from "../src/state.ts";
@@ -41,6 +41,8 @@ interface HarnessInput {
 	writeError?: string;
 	/** readState 抛错（模拟端口自身故障，用于验证异常留痕） */
 	readThrows?: boolean;
+	/** clear 返回失败（模拟状态文件删除失败） */
+	clearError?: string;
 }
 
 function makeHarness(input: HarnessInput = {}) {
@@ -54,6 +56,7 @@ function makeHarness(input: HarnessInput = {}) {
 		chain: chainOf(chain.refs),
 	}));
 
+	const patterns = compileDegradePatterns();
 	const cfg: LoadedConfig = {
 		virtualProvider: "yansongda",
 		configPath: "/tmp/pf-agent/provider-degrade.json",
@@ -61,7 +64,8 @@ function makeHarness(input: HarnessInput = {}) {
 		defaultDegradeMs: 3_600_000,
 		maxDegradeMs: 2_592_000_000,
 		transcriptNotice: true,
-		patterns: compileDegradePatterns(),
+		patterns,
+		patternMatcher: compilePatternMatcher(patterns),
 		resetRe: compileResetPattern(),
 		models,
 	};
@@ -99,6 +103,7 @@ function makeHarness(input: HarnessInput = {}) {
 		},
 		clear: (provider, _now) => {
 			calls.clears++;
+			if (input.clearError) return { ok: false, error: input.clearError };
 			delete state.degraded[provider];
 			return { ok: true };
 		},
@@ -378,6 +383,28 @@ test("refreshStatus：档位 0 显示 ⓪ 目标；降级显示 ① 目标 + 恢
 	assert.ok(text.endsWith(" 恢复"), text);
 });
 
+test("refreshStatus：状态档位不可用 → 页脚展示 decideRoute 的实际兜底档位，状态不改写", () => {
+	const h = makeHarness({
+		chain: ["volcengine/a", "workbuddy/b"],
+		available: ["volcengine/a"],
+		state: { volcengine: { level: 1, until: NOW + 3_600_000, reason: "manual", at: NOW } },
+	});
+	h.router.refreshStatus();
+	assert.equal(h.statuses.at(-1), "⓪ volcengine/a", "① 无凭证 → 页脚回到实际派发的 ⓪，不误导用户");
+	assert.equal(h.state.degraded.volcengine?.level, 1, "状态文件不被页脚探活改写");
+});
+
+test("statusLines：状态档位不可用时展示实际兜底档位", () => {
+	const h = makeHarness({
+		chain: ["volcengine/a", "workbuddy/b"],
+		available: ["volcengine/a"],
+		state: { volcengine: { level: 1, until: NOW + 3_600_000, reason: "manual", at: NOW } },
+	});
+	const text = h.router.statusLines({ selection: "yansongda/main" }).join("\n");
+	assert.ok(text.includes("  状态: ① workbuddy/b"), text);
+	assert.ok(text.includes("  实际: ⓪ volcengine/a"), text);
+});
+
 test("refreshStatus：链路内多条活跃条目 → 取最早恢复的那条并点名其 provider", () => {
 	// workbuddy 同时是另一个模型的 chain[0]，所以它也能有自己的窗口；期望取 min(until)，而不是本模型自己的条目
 	const h = makeHarness({
@@ -598,6 +625,14 @@ test("reset：清除状态 + 刷新页脚；不存在也视为成功；失败时
 	assert.equal(h.state.degraded.volcengine, undefined);
 	assert.equal(h.statuses.at(-1), "⓪ volcengine/deepseek-v4.1-flash", "页脚回到档位 0 的目标");
 	assert.ok(h.router.reset(h.models[0]!).text.includes("已清除 volcengine"));
+});
+
+test("reset：状态文件清除失败 → warning 并带错误原因", () => {
+	const h = makeHarness({ clearError: "EACCES" });
+	const result = h.router.reset(h.models[0]!);
+	assert.equal(result.kind, "warning");
+	assert.ok(result.text.includes("EACCES"), result.text);
+	assert.ok(result.text.includes("volcengine"), result.text);
 });
 
 test("statusLines：头部 + 各模型 + 未知子命令", () => {

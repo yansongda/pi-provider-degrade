@@ -78,13 +78,13 @@ export function activeEntryOf(state: StateFile, provider: string, now: number): 
 	return entry;
 }
 
-function sameEntry(a: DegradeEntry | undefined, b: DegradeEntry): boolean {
+function sameState(a: DegradeEntry | undefined, b: DegradeEntry): boolean {
 	return !!a && a.level === b.level && a.until === b.until && a.reason === b.reason;
 }
 
-/** 逐字段全等（含 `at`）：用于判断写盘是否真的会改变文件内容。 */
-function identicalEntry(a: DegradeEntry | undefined, b: DegradeEntry): boolean {
-	return !!a && sameEntry(a, b) && a.at === b.at;
+/** 逐字段全等（含 `at`）：用于判断写盘是否真的会改变文件内容（比 `sameState` 多比较写入时间）。 */
+function sameStoredEntry(a: DegradeEntry | undefined, b: DegradeEntry): boolean {
+	return !!a && sameState(a, b) && a.at === b.at;
 }
 
 function prune(state: StateFile, now: number): StateFile {
@@ -138,11 +138,11 @@ export function upsertEntry(
 		previous.until > now &&
 		(previous.level > entry.level || (previous.level === entry.level && previous.until > entry.until));
 	const merged = keepPrevious ? previous : entry;
-	const changed = !sameEntry(previous, merged);
+	const changed = !sameState(previous, merged);
 	const pruned = prune({ ...current, degraded: { ...current.degraded, [provider]: merged } }, now);
 	// 合并结果与盘上完全一致（含 `at`）且没有可剪枝条目 → 跳过写盘，与 `clearEntry` 保持一致，
 	// 避免「盘上已有更深档位时再手动降级」这类幂等操作做无意义的重写
-	if (identicalEntry(previous, merged) && Object.keys(pruned.degraded).length === Object.keys(current.degraded).length) {
+	if (sameStoredEntry(previous, merged) && Object.keys(pruned.degraded).length === Object.keys(current.degraded).length) {
 		return { entry: merged, changed };
 	}
 	const written = writeState(path, pruned);

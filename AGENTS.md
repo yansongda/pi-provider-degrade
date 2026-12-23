@@ -49,7 +49,7 @@ docs/architecture.md           当前状态文档：架构、数据流、模块�
 - 不可用推进不得把状态指向不可用档位：链路里（当前档位及之后）一个可用模型都没有时不写状态，交回 `decideRoute` 向前兜底 / 回落主用；A2 与 A 段共用同一份状态快照（页脚不重读）。
 - 推进不得停在失败模型上：`next = clampLevel(max(当前档位, 失败模型下标 + 1), 链路长度)`；`settle` 兜底只接管「失败者就是当前档位」的情形（因为它要剔除那条失败消息）。
 - 保缓存：`retry` / `continuation` 且失败（或上一响应）就是当前档位时，复用同档位与思考档位，不得无故切模型。
-- 恢复：窗口过期后**第一条主用成功响应**写 `level: 0` 墓碑（`notePrimarySuccess`），让「已恢复」提示只出现一次；并发下单调合并会保留他进程刚写入的更深活跃条目。
+- 恢复：窗口过期后**第一条主用成功响应**写 `level: 0` 墓碑（`notePrimarySuccess`），让「已恢复」提示只出现一次；并发下单调合并会保留他进程刚写入的更深活跃条目。`message_end` 只在当前选中本扩展虚拟模型、且响应 provider 等于该模型 `stateKey` 时走恢复判定，其余链路成员的成功响应只刷新页脚。
 - 派发前必须确认凭证：`ports.resolve` 只返回「存在、不是虚拟模型（`api !== "pi-virtual"`）且有凭证」的物理模型；全部不可用时回落主用对象（`catalog`），把真实错误交回 Pi 报出。
 - 重载清理：宿主 `/reload` **复用同一个 `ModelRuntime`**，旧虚拟模型注册不会自动失效 → `session_shutdown` 且 `event.reason === "reload"` 时逐个 `pi.unregisterVirtualModel()`（`new` / `resume` / `fork` 会重建 ModelRuntime、`quit` 无需，别对其余 reason 清理）。1.10 起 `ctx.reload()` 在流式/压缩中会抛错，`/provider-degrade reload` 必须先判 `ctx.isIdle()` 并兜住异常。
 - 转录条目折叠提示：用宿主注入的 `options.keyHint?.("app.tools.expand", ...)`，不要 import `keyHint` 常量（会拿到另一份副本看不到用户键绑定）。
@@ -65,14 +65,14 @@ docs/architecture.md           当前状态文档：架构、数据流、模块�
 
 - `route()` 抛错、或所有档位都无凭证时，宿主以错误响应结束请求；`route()` 内任何异常都必须先尝试回落主用，并在能回落时留一条 `[pi-provider-degrade] error` 转录条目，避免真实异常被掩盖。
 - `pi.appendEntry` 写入的条目**不进模型上下文**（通知/页脚同理）；不要试图用它影响模型输入。
-- 页脚 `ctx.ui.setStatus` 必须先经 `lastStatus` 去重（否则每轮响应都重绘）；无 UI（`ctx.hasUI === false`）时静默跳过，且 UI 调用失败不得影响路由。
+- 页脚 `ctx.ui.setStatus` 必须先经 `lastStatus` 去重（否则每轮响应都重绘）；无 UI（`ctx.hasUI === false`）时静默跳过，且 UI 调用失败不得影响路由。状态档位不可用时页脚探活并展示 `decideRoute` 的实际兜底档位（不改状态文件），探活只覆盖当前档位与更早档位。
 
 ### 配置契约
 
 - 配置只从 `<agentDir>/provider-degrade.json` 读（`agentDir = $PI_CODING_AGENT_DIR || ~/.pi/agent`），不做任何 glob/搜索；状态文件默认 `<agentDir>/provider-degrade-state.json`（配置 `stateFile` 的相对路径同样按 `agentDir` 解析，`~` 仍然展开）。
 - `chain[0]` 非法 → 报错并整体禁用（只在 `session_start` 与 `/provider-degrade` 提示原因，不接管任何路由）；后续非法项静默忽略。
 - `chain[]` **不得指向本扩展注册的虚拟模型**（宿主契约：`ModelRoute` 必须是物理模型）：`chain[0]` 报错、`chain[1..]` 与其它非法项一样静默忽略。
-- `degradePatterns` 非空列表**完全覆盖**内置默认，留空/全空白回落默认；`resetPattern` 解析不到时间时用 `defaultDegradeMs`，一律钳制到 `[1min, maxDegradeMs]`（`maxDegradeMs` 低于 1min 时按 1min 处理）。
+- `degradePatterns` 非空列表**完全覆盖**内置默认，留空/全空白回落默认；加载时合并为一个命名捕获组正则（`LoadedConfig.patternMatcher`），错误文本只扫描一次；`resetPattern` 解析不到时间时用 `defaultDegradeMs`，一律钳制到 `[1min, maxDegradeMs]`（`maxDegradeMs` 低于 1min 时按 1min 处理）。
 
 ## 常用命令（与 CI 对齐）
 

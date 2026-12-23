@@ -112,8 +112,8 @@ export function findFailingAssistant<T extends { role?: unknown; stopReason?: un
 	for (let i = messages.length - 1; i >= 0; i--) {
 		const message = messages[i];
 		if (message?.role !== "assistant") continue;
-		if (message.stopReason !== "error" || !message.errorMessage) return undefined;
-		// 上面两个判断已保证字段存在且为非空字符串
+		if (message.stopReason !== "error" || typeof message.errorMessage !== "string" || !message.errorMessage) return undefined;
+		// 上面几个判断已保证 errorMessage 是非空字符串
 		return message as FailingAssistant<T>;
 	}
 	return undefined;

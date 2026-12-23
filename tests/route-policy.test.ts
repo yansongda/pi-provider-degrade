@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type ModelRef, refText } from "../src/model-ref.ts";
-import { clampLevel, decideRoute, levelOfRef, type RouteInput } from "../src/route-policy.ts";
+import { clampLevel, decideRoute, levelOfRef, refAtLevel, type RouteInput } from "../src/route-policy.ts";
 
 const PRIMARY: ModelRef = { provider: "volcengine", id: "deepseek-v4.1-flash" };
 const FALLBACK1: ModelRef = { provider: "workbuddy", id: "deepseek-v4.1-flash" };
@@ -75,10 +75,35 @@ test("clampLevel：非整数取整、非法值按 0、越界钳制", () => {
 	assert.equal(clampLevel(Number.NaN, CHAIN.length), 0);
 	assert.equal(clampLevel(Number.POSITIVE_INFINITY, CHAIN.length), 0);
 	assert.equal(clampLevel(0, 1), 0);
+	assert.equal(clampLevel(5, 0), 0, "空链路也返回 0（不返回 -1）");
+	assert.equal(clampLevel(5, 2.9), 1, "chainLength 非整数按截断处理");
+});
+
+test("refAtLevel：钳制后取引用；空链路返回 undefined", () => {
+	assert.deepEqual(refAtLevel(CHAIN, 0), PRIMARY);
+	assert.deepEqual(refAtLevel(CHAIN, 2), FALLBACK2);
+	assert.deepEqual(refAtLevel(CHAIN, 99), FALLBACK2);
+	assert.deepEqual(refAtLevel(CHAIN, -1), PRIMARY);
+	assert.equal(refAtLevel([], 0), undefined);
 });
 
 test("空链路 → undefined", () => {
 	assert.equal(decideRoute(input({ chain: [] })), undefined);
+});
+
+test("decideRoute：同一 ref 在一次决策内只探测一次", () => {
+	const probed: string[] = [];
+	const decision = decideRoute({
+		chain: [PRIMARY, FALLBACK1],
+		level: 1,
+		reason: "user",
+		isAvailable: (ref) => {
+			probed.push(refText(ref));
+			return ref.provider === "volcengine";
+		},
+	});
+	assert.deepEqual(decision, { level: 0, ref: PRIMARY, keepThinkingLevel: false });
+	assert.deepEqual(probed, ["workbuddy/deepseek-v4.1-flash", "volcengine/deepseek-v4.1-flash"], "向后找 failed 与向前兜底各探测一次，不重复");
 });
 
 test("单元素链路：全不可用时仍返回 undefined（由调用方决定回落/报错）", () => {

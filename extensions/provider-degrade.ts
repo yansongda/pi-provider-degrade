@@ -289,8 +289,19 @@ function registerEvents(pi: ExtensionAPI, runtime: Runtime): void {
 		if (!message || message.role !== "assistant") return;
 		if (message.stopReason === "error" || message.stopReason === "aborted") return;
 		if (!runtime.chainProviders.has(message.provider)) return;
-		// 恢复判定与页脚刷新共用同一份已读快照（不再二次读状态 / 二次刷新）
-		runtime.routerFor(ctx).notePrimarySuccess(message.provider);
+		const selection = ctx.model;
+		const selected =
+			selection && selection.provider === runtime.cfg.virtualProvider
+				? modelOf(runtime.cfg, selection.id)
+				: undefined;
+		if (!selected) return;
+		// 只有「响应 provider 就是当前选中模型的状态键」且窗口刚过期时才需要读状态 / 写墓碑；
+		// 备用 provider 的成功响应只需刷新页脚（刷新内部自带 lastStatus 去重，不读盘）。
+		if (message.provider === selected.stateKey) {
+			runtime.routerFor(ctx).notePrimarySuccess(message.provider);
+			return;
+		}
+		runtime.routerFor(ctx).refreshStatus();
 	});
 
 	// 模型切换：页脚常驻内容随选中模型变化。
