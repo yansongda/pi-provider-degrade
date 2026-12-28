@@ -23,7 +23,7 @@
 pi install npm:@yansongda/pi-provider-degrade
 
 # 本地路径（开发用，改动无需重新安装）
-pi install /Users/yansongda/000-Coding/pi-provider-degrade
+pi install /path/to/pi-provider-degrade
 pi list
 ```
 
@@ -69,7 +69,7 @@ pi list
 
 ## 与 pi-subagents 配合
 
-虚拟模型是本扩展在加载时注册的。前台子代理**继承父会话扩展注册的 provider，但不继承 `pi.registerVirtualModel()` 注册的虚拟模型**，因此子代理一旦继承到虚拟模型（例如默认模型 `yansongda/s-main`），会因模型解析失败而无法启动。启动失败的报错会直接点明原因（`It inherits the providers they registered, but not virtual models registered with pi.registerVirtualModel().`）。让子会话额外加载本扩展即可：
+虚拟模型是本扩展在加载时注册的。前台子代理**继承父会话扩展注册的 provider，但不继承 `pi.registerVirtualModel()` 注册的虚拟模型**，因此子代理一旦继承到虚拟模型（例如默认模型 `yansongda/<id>`），会因模型解析失败而无法启动。启动失败的报错会直接点明原因（`It inherits the providers they registered, but not virtual models registered with pi.registerVirtualModel().`）。让子会话额外加载本扩展即可：
 
 ```json
 {

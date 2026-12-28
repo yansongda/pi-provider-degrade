@@ -23,7 +23,7 @@ It registers a virtual model for every configured entry (mounted under the `yans
 pi install npm:@yansongda/pi-provider-degrade
 
 # Local path (for development; changes need no reinstall)
-pi install /Users/yansongda/000-Coding/pi-provider-degrade
+pi install /path/to/pi-provider-degrade
 pi list
 ```
 
@@ -69,7 +69,7 @@ Built-in default `degradePatterns`: `AccountQuotaExceeded`, `QuotaExceeded`, `Ag
 
 ## Use with pi-subagents
 
-Virtual models are registered by this extension when it loads. A foreground child **inherits the providers the parent's extensions registered, but not virtual models registered with `pi.registerVirtualModel()`**, so a subagent that inherits a virtual model (for example the default model `yansongda/s-main`) fails to start because the model does not resolve; the error states `It inherits the providers they registered, but not virtual models registered with pi.registerVirtualModel().`. Let the child session load this extension as well:
+Virtual models are registered by this extension when it loads. A foreground child **inherits the providers the parent's extensions registered, but not virtual models registered with `pi.registerVirtualModel()`**, so a subagent that inherits a virtual model (for example the default model `yansongda/<id>`) fails to start because the model does not resolve; the error states `It inherits the providers they registered, but not virtual models registered with pi.registerVirtualModel().`. Let the child session load this extension as well:
 
 ```json
 {

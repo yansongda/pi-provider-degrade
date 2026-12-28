@@ -105,7 +105,7 @@ CI（`.github/workflows/ci.yml`）：`bun install --frozen-lockfile` → `typech
 
 ## 与 pi-subagents 协作注意
 
-本机默认模型是虚拟模型（`yansongda/*`）。前台子代理**继承父会话扩展注册的 provider，但不继承 `pi.registerVirtualModel()` 注册的虚拟模型**，因此子会话必须加载 `extensions/provider-degrade/index.ts`，否则子代理启动即模型解析失败（报错会说 `It inherits the providers they registered, but not virtual models registered with pi.registerVirtualModel().`）。
+默认模型是虚拟模型（`<virtualProvider>/*`，默认 provider `yansongda`）时，前台子代理**继承父会话扩展注册的 provider，但不继承 `pi.registerVirtualModel()` 注册的虚拟模型**，因此子会话必须加载 `extensions/provider-degrade/index.ts`，否则子代理启动即模型解析失败（报错会说 `It inherits the providers they registered, but not virtual models registered with pi.registerVirtualModel().`）。
 
 - 写在 settings 里的值按 Pi 的包源解析：`subagents.defaultSubagentOnlyExtensions: ["npm:@yansongda/pi-provider-degrade"]` 会在首次子代理启动时自动装到 `<agentDir>/tmp/extensions/npm/<hash>/` 并复用（不用记路径）；也可以写扩展文件路径。
 - 本地开发时把 settings 指向本仓库的扩展入口文件（父子跑同一份工作树）；若写 `npm:@yansongda/pi-provider-degrade`，子会话加载的是 npm 上的**已发布副本**，开发期会出现父子版本漂移，改完代码需先发版才对子代理生效。
