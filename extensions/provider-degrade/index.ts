@@ -17,17 +17,17 @@
 
 import type { ExtensionAPI, ExtensionContext, VirtualModelDefinition } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
-import { completeCommandArgs, parseCommandArgs } from "../src/command.ts";
-import { type LoadedConfig, type LoadedModel, loadConfig, modelOf } from "../src/config.ts";
+import { completeCommandArgs, parseCommandArgs } from "../../src/command.ts";
+import { type LoadedConfig, type LoadedModel, loadConfig, modelOf } from "../../src/config.ts";
 import {
 	COMMAND_COMPLETIONS, COMMAND_NAME, DEGRADE_TRIGGER, ENTRY_TYPE, MESSAGES, NOTIFY_KIND, STATUS_KEY,
 	THEME_COLOR, THINKING_LEVELS, VIRTUAL_MODEL_API, type NotifyKind,
-} from "../src/constants.ts";
-import { refOf, type ModelRef } from "../src/model-ref.ts";
-import { createRouter, type Router, type RouterPorts } from "../src/router.ts";
-import { clearEntry, readState, upsertEntry } from "../src/state.ts";
-import { findFailingAssistant, locateEntryIdFor, type RouteEntryData } from "../src/transcript.ts";
-import { entryRenderPlan, type EntryTone } from "../src/ui.ts";
+} from "../../src/constants.ts";
+import { refOf, type ModelRef } from "../../src/model-ref.ts";
+import { createRouter, type Router, type RouterPorts } from "../../src/router.ts";
+import { clearEntry, readState, upsertEntry } from "../../src/state.ts";
+import { findFailingAssistant, locateEntryIdFor, type RouteEntryData } from "../../src/transcript.ts";
+import { entryRenderPlan, type EntryTone } from "../../src/ui.ts";
 
 // --- 类型别名（宿主注册表 / 思考档位） ---
 type ThinkingLevels = NonNullable<VirtualModelDefinition["thinkingLevels"]>;

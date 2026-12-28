@@ -84,7 +84,7 @@ async function loadExtension(dir: string) {
 		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
 	};
-	const factory = (await import("../extensions/provider-degrade.ts")).default;
+	const factory = (await import("../extensions/provider-degrade/index.ts")).default;
 	const captured: {
 		models: CapturedModel[];
 		unregistered: string[];

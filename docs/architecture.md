@@ -11,28 +11,28 @@
 | 功能 | 注册**虚拟模型**；请求路由到 `chain[0]`；命中额度/订阅/欠费类错误时沿 `chain[1..]` 降级；状态写入共享文件 |
 | 宿主依赖 | 仅 peer：`@earendil-works/pi-coding-agent`、`@earendil-works/pi-tui`；**运行时零依赖** |
 | 运行环境 | Node ≥ 22.19（`engines`，对齐宿主 1.10）；开发用 Bun |
-| 包名与入口 | npm 包 `@yansongda/pi-provider-degrade`（scoped，`publishConfig.access: "public"`）；`package.json` → `pi.extensions: ["./extensions/provider-degrade.ts"]` |
+| 包名与入口 | npm 包 `@yansongda/pi-provider-degrade`（scoped，`publishConfig.access: "public"`）；`package.json` → `pi.extensions: ["./extensions/provider-degrade/index.ts"]` |
 | 发布物 | `files` 白名单：`extensions/`、`src/`、`examples/`、`README.md`、`CHANGELOG.md`、`LICENSE`（`README.zh-CN.md` 由 npm 自动收录）；不含 `tests/`、`docs/` |
 
 ## 2. 分层与依赖方向
 
 ```
-extensions/provider-degrade.ts   装配层：唯一 import 宿主 API / pi-tui 的地方
+extensions/provider-degrade/index.ts  装配层：唯一 import 宿主 API / pi-tui 的地方
         │  默认导出只编排：registerEntryRenderer / registerCommand / registerVirtualModels / registerEvents
         │  createRuntime(pi, cfg) 收拢配置与闭包状态（chainProviders / lastStatus），portsFor 在其中
         │  portsFor(ctx) 把 ctx 适配成 RouterPorts 注入
         ▼
-src/router.ts                  策略层：档位推进 / 路由决策 / 恢复墓碑 / 页脚 / 命令编排（无 pi 依赖）
-   ├── src/route-policy.ts     纯算法：该用链路里的哪一个（可穷举测试）
-   ├── src/degrade.ts          纯算法：额度类错误判定 + 恢复时间/时长解析与钳制
-   ├── src/model-ref.ts        纯函数：provider/id 解析与格式化
-   ├── src/state.ts            纯 IO：状态文件读/写/合并/剪枝 + 版本校验与快照活跃查询
-   ├── src/config.ts           纯函数 + 只读 IO：配置加载与校验
-   ├── src/transcript.ts       纯函数：转录条目契约（按事件种类判别）+ degradeEntry 构造 + agent_before_settle 的两步查询
-   └── src/ui.ts               纯函数：用户文案组装（选模板 degradeNotice + 汇总/截断 + `/provider-degrade status` 渲染 + 条目行计划 `entryRenderPlan`）
+src/router.ts                         策略层：档位推进 / 路由决策 / 恢复墓碑 / 页脚 / 命令编排（无 pi 依赖）
+   ├── src/route-policy.ts            纯算法：该用链路里的哪一个（可穷举测试）
+   ├── src/degrade.ts                 纯算法：额度类错误判定 + 恢复时间/时长解析与钳制
+   ├── src/model-ref.ts               纯函数：provider/id 解析与格式化
+   ├── src/state.ts                   纯 IO：状态文件读/写/合并/剪枝 + 版本校验与快照活跃查询
+   ├── src/config.ts                  纯函数 + 只读 IO：配置加载与校验
+   ├── src/transcript.ts              纯函数：转录条目契约（按事件种类判别）+ degradeEntry 构造 + agent_before_settle 的两步查询
+   └── src/ui.ts                      纯函数：用户文案组装（选模板 degradeNotice + 汇总/截断 + `/provider-degrade status` 渲染 + 条目行计划 `entryRenderPlan`）
 
-src/command.ts                 纯函数：`/provider-degrade` 参数解析（action 归一化 + 时长）+ 子命令补全（`completeCommandArgs`），供装配层使用
-src/constants.ts               叶子模块：机器常量 + MESSAGES 文案模板（不 import 项目内任何模块、不碰 IO）
+src/command.ts                        纯函数：`/provider-degrade` 参数解析（action 归一化 + 时长）+ 子命令补全（`completeCommandArgs`），供装配层使用
+src/constants.ts                      叶子模块：机器常量 + MESSAGES 文案模板（不 import 项目内任何模块、不碰 IO）
 ```
 
 箭头画的是**主要依赖方向**；装配层除 `src/router.ts` 外还直接使用 `src/command.ts`（解析命令参数 + 子命令补全）、`src/state.ts`（事件钩子读写状态）、`src/transcript.ts`（定位失败消息）与 `src/ui.ts`（条目行计划 `entryRenderPlan`），这些模块本身仍不接触宿主类型。
@@ -51,7 +51,7 @@ src/constants.ts               叶子模块：机器常量 + MESSAGES 文案模�
 用户选中 yansongda/<虚拟模型 id>
         │  宿主在每次请求前调用该虚拟模型的 route(request, ctx)
         ▼
-extensions/provider-degrade.ts  route() → routerFor(ctx).route(model, request)
+extensions/provider-degrade/index.ts  route() → routerFor(ctx).route(model, request)
         │  （router 无状态：档位一律现读状态文件）
         ▼
 返回 { model: <物理模型>, thinkingLevel }
