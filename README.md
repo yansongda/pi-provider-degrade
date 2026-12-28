@@ -23,7 +23,7 @@ It registers a virtual model for every configured entry (mounted under the `yans
 pi install npm:@yansongda/pi-provider-degrade
 
 # Local path (for development; changes need no reinstall)
-pi install /Users/yansongda/000-Coding/pi-provider-degrade
+pi install /path/to/pi-provider-degrade
 pi list
 ```
 
@@ -69,7 +69,7 @@ Built-in default `degradePatterns`: `AccountQuotaExceeded`, `QuotaExceeded`, `Ag
 
 ## Use with pi-subagents
 
-Virtual models are registered by this extension when it loads. A foreground child **inherits the providers the parent's extensions registered, but not virtual models registered with `pi.registerVirtualModel()`**, so a subagent that inherits a virtual model (for example the default model `yansongda/s-main`) fails to start because the model does not resolve; the error states `It inherits the providers they registered, but not virtual models registered with pi.registerVirtualModel().`. Let the child session load this extension as well:
+Virtual models are registered by this extension when it loads. A foreground child **inherits the providers the parent's extensions registered, but not virtual models registered with `pi.registerVirtualModel()`**, so a subagent that inherits a virtual model (for example the default model `yansongda/<id>`) fails to start because the model does not resolve; the error states `It inherits the providers they registered, but not virtual models registered with pi.registerVirtualModel().`. Let the child session load this extension as well:
 
 ```json
 {
@@ -81,7 +81,7 @@ Virtual models are registered by this extension when it loads. A foreground chil
 
 Put this in `~/.pi/agent/settings.json` (or `$PI_CODING_AGENT_DIR/settings.json`). Values go through Pi's package-source resolution: `npm:@yansongda/pi-provider-degrade` is installed from npm into `<agentDir>/tmp/extensions/npm/<hash>/` on the first child launch and reused — **no path to remember**; an extension file path (absolute, `~/` expanded) works too.
 
-- **Use a path for local development**: the `npm:` form loads the **published copy** from npm, which is not the same tree as a `pi install <local path>` working copy and leads to parent/child version drift; then use the absolute path to `extensions/provider-degrade.ts` in the repository.
+- **Use a path for local development**: the `npm:` form loads the **published copy** from npm, which is not the same tree as a `pi install <local path>` working copy and leads to parent/child version drift; then use the absolute path to `extensions/provider-degrade/index.ts` in the repository.
 - The `npm:` form needs network access for that first install; `PI_OFFLINE=1` **silently skips** the source (the child gets no extension), so use a path in that case.
 - `subagents.defaultSubagentOnlyExtensions` only **adds** loads to child sessions and does **not** change ambient extension discovery; do not use `subagents.defaultExtensions` instead, since its mere presence (even as `[]`) disables ambient discovery for children.
 - To affect a single agent, put `subagentOnlyExtensions:` (additive, keeps ambient) or `extensions:` (**present at all — including `[]` — disables ambient discovery for that child**) in its frontmatter.
@@ -155,20 +155,20 @@ bun run test:node # equivalent to node --test "tests/**/*.test.ts"
 ```
 
 ```
-extensions/provider-degrade.ts      Wiring layer (registers virtual models / events / commands / renderers + ctx→ports adapter)
-src/constants.ts                  Machine constants + user-facing message templates (leaf module, zero deps)
-src/model-ref.ts                  provider/id parsing
-src/degrade.ts                    Degradation decision and time parsing (pure functions)
-src/state.ts                      State file read/write (atomic write / monotonic merge / pruning)
-src/config.ts                     Config loading and validation
-src/route-policy.ts               Routing decision (pure functions)
-src/router.ts                     Degradation state machine and decisions (ports injected, unit-testable)
-src/transcript.ts                 Transcript entry contract and session traversal (pure functions)
-src/command.ts                    /provider-degrade argument parsing (pure functions)
-src/ui.ts                         User-facing message assembly (notify / footer / transcript entries / command output)
-examples/                         Copy-pasteable config example + field descriptions
-tests/                            node:test unit tests (incl. an assembly integration test with a stubbed pi)
-docs/                             Current-state architecture document (`docs/architecture.md`)
+extensions/provider-degrade/index.ts      Wiring layer (registers virtual models / events / commands / renderers + ctx→ports adapter)
+src/constants.ts                      Machine constants + user-facing message templates (leaf module, zero deps)
+src/model-ref.ts                      provider/id parsing
+src/degrade.ts                        Degradation decision and time parsing (pure functions)
+src/state.ts                          State file read/write (atomic write / monotonic merge / pruning)
+src/config.ts                         Config loading and validation
+src/route-policy.ts                   Routing decision (pure functions)
+src/router.ts                         Degradation state machine and decisions (ports injected, unit-testable)
+src/transcript.ts                     Transcript entry contract and session traversal (pure functions)
+src/command.ts                        /provider-degrade argument parsing (pure functions)
+src/ui.ts                             User-facing message assembly (notify / footer / transcript entries / command output)
+examples/                             Copy-pasteable config example + field descriptions
+tests/                                node:test unit tests (incl. an assembly integration test with a stubbed pi)
+docs/                                 Current-state architecture document (`docs/architecture.md`)
 ```
 
 ## License

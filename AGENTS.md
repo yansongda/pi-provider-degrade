@@ -10,34 +10,34 @@
 
 - 运行环境：Node ≥ 22.19（`engines`，对齐宿主 1.10），开发用 Bun；ESM + TypeScript strict。
 - **零运行时依赖**：`dependencies` 必须保持为空，只用宿主提供的 peer（`@earendil-works/pi-coding-agent`、`@earendil-works/pi-tui`）。
-- 发布物由 `files` 白名单决定（`extensions` / `src` / `examples` / README / CHANGELOG / LICENSE）；`pi.extensions` 只声明 `./extensions/provider-degrade.ts`。
+- 发布物由 `files` 白名单决定（`extensions` / `src` / `examples` / README / CHANGELOG / LICENSE）；`pi.extensions` 只声明 `./extensions/provider-degrade/index.ts`。
 
 ## 仓库结构
 
 ```
-extensions/provider-degrade.ts  装配层：注册虚拟模型 / 事件 / 命令 / 条目渲染器；portsFor(ctx) 是唯一接触宿主 IO/UI 的地方
-src/constants.ts              叶子模块：机器常量 + MESSAGES 文案模板（不 import 项目内其他模块、不碰 IO）
-src/model-ref.ts              provider/id 解析与格式化（纯函数）
-src/degrade.ts                降级判定（pattern 子串匹配）+ 恢复时间/时长解析与钳制（纯函数）
-src/route-policy.ts           路由算法：该用链路里的哪一个（纯函数，可穷举测试）
-src/router.ts                 策略唯一归属地：档位推进 / 路由决策 / 恢复墓碑 / 页脚 / 命令输出（端口注入，无 pi 依赖）
-src/state.ts                  状态文件读写：tmp+rename 原子写、单调合并、剪枝、版本校验（纯 IO）
-src/config.ts                 配置加载与校验（纯函数 + 只读 IO）
-src/transcript.ts             转录条目契约（按事件种类判别）+ degradeEntry 构造 + agent_before_settle 兜底路径的两步纯查询
-src/command.ts                /provider-degrade 参数解析（action 归一化 + 时长）与子命令补全匹配（纯函数）
-src/ui.ts                     用户文案组装（选模板 + 汇总/截断 + `/provider-degrade status` 渲染 + 条目行计划 `entryRenderPlan` 的语义色），字面文案全部来自 constants.ts
-tests/*.test.ts               node:test 单测；entry.test.ts 是唯一 stub pi 的装配级集成测试
-examples/                     可直接用的配置示例 + 字段速查（字段语义权威处之一）
-docs/architecture.md           当前状态文档：架构、数据流、模块职责、状态文件/宿主/配置契约
-                                              （结构或契约变化时更新）；历史设计记录已移出工作树，见 git 历史
-.agents/skills/release/       发版 skill（版本建议、diff 清单、tag 与 npm 发布核验）
+extensions/provider-degrade/index.ts  装配层：注册虚拟模型 / 事件 / 命令 / 条目渲染器；portsFor(ctx) 是唯一接触宿主 IO/UI 的地方
+src/constants.ts                      叶子模块：机器常量 + MESSAGES 文案模板（不 import 项目内其他模块、不碰 IO）
+src/model-ref.ts                      provider/id 解析与格式化（纯函数）
+src/degrade.ts                        降级判定（pattern 子串匹配）+ 恢复时间/时长解析与钳制（纯函数）
+src/route-policy.ts                   路由算法：该用链路里的哪一个（纯函数，可穷举测试）
+src/router.ts                         策略唯一归属地：档位推进 / 路由决策 / 恢复墓碑 / 页脚 / 命令输出（端口注入，无 pi 依赖）
+src/state.ts                          状态文件读写：tmp+rename 原子写、单调合并、剪枝、版本校验（纯 IO）
+src/config.ts                         配置加载与校验（纯函数 + 只读 IO）
+src/transcript.ts                     转录条目契约（按事件种类判别）+ degradeEntry 构造 + agent_before_settle 兜底路径的两步纯查询
+src/command.ts                        /provider-degrade 参数解析（action 归一化 + 时长）与子命令补全匹配（纯函数）
+src/ui.ts                             用户文案组装（选模板 + 汇总/截断 + `/provider-degrade status` 渲染 + 条目行计划 `entryRenderPlan` 的语义色），字面文案全部来自 constants.ts
+tests/*.test.ts                       node:test 单测；entry.test.ts 是唯一 stub pi 的装配级集成测试
+examples/                             可直接用的配置示例 + 字段速查（字段语义权威处之一）
+docs/architecture.md                  当前状态文档：架构、数据流、模块职责、状态文件/宿主/配置契约
+                                                     （结构或契约变化时更新）；历史设计记录已移出工作树，见 git 历史
+.agents/skills/release/               发版 skill（版本建议、diff 清单、tag 与 npm 发布核验）
 ```
 
 ## 架构与不变量（改代码前必读）
 
 ### 分层铁律
 
-- `extensions/provider-degrade.ts` **只做装配**：`registerVirtualModel` / `pi.on(...)` / `registerCommand` / `registerEntryRenderer` + `portsFor(ctx)` 适配。策略、判定、文案组装都不许写进这里。
+- `extensions/provider-degrade/index.ts` **只做装配**：`registerVirtualModel` / `pi.on(...)` / `registerCommand` / `registerEntryRenderer` + `portsFor(ctx)` 适配。策略、判定、文案组装都不许写进这里。
 - `src/router.ts` 是**策略的唯一归属地**；副作用（状态文件、宿主注册表、UI、转录）一律经 `RouterPorts` 注入，因此必须能脱离 pi 单测。新增副作用请先加端口，不要在 router 内直接引入宿主类型。
 - `src/route-policy.ts` 只回答「该用链路里的哪一个」；「当前档位是多少、何时推进、推进后写状态/提示/刷页脚」属于 `router.ts`。**不要把两者混回一个文件。**
 - 用户可见文案的字面量只在 `src/constants.ts` 的 `MESSAGES`；`src/ui.ts` 只做「选模板 + 组装」（时间先 `formatClock` 再传模板，模板本身零依赖）。新增/修改文案不许在 router 或入口层内联字符串。
@@ -105,10 +105,10 @@ CI（`.github/workflows/ci.yml`）：`bun install --frozen-lockfile` → `typech
 
 ## 与 pi-subagents 协作注意
 
-本机默认模型是虚拟模型（`yansongda/*`）。前台子代理**继承父会话扩展注册的 provider，但不继承 `pi.registerVirtualModel()` 注册的虚拟模型**，因此子会话必须加载 `extensions/provider-degrade.ts`，否则子代理启动即模型解析失败（报错会说 `It inherits the providers they registered, but not virtual models registered with pi.registerVirtualModel().`）。
+默认模型是虚拟模型（`<virtualProvider>/*`，默认 provider `yansongda`）时，前台子代理**继承父会话扩展注册的 provider，但不继承 `pi.registerVirtualModel()` 注册的虚拟模型**，因此子会话必须加载 `extensions/provider-degrade/index.ts`，否则子代理启动即模型解析失败（报错会说 `It inherits the providers they registered, but not virtual models registered with pi.registerVirtualModel().`）。
 
 - 写在 settings 里的值按 Pi 的包源解析：`subagents.defaultSubagentOnlyExtensions: ["npm:@yansongda/pi-provider-degrade"]` 会在首次子代理启动时自动装到 `<agentDir>/tmp/extensions/npm/<hash>/` 并复用（不用记路径）；也可以写扩展文件路径。
-- **本机现状**：settings 指向本仓库的 `extensions/provider-degrade.ts`（本地开发时父子跑同一份工作树）。如果改成 `npm:@yansongda/pi-provider-degrade`，子会话加载的是 npm 上的**已发布副本**，开发期会出现父子版本漂移，改完代码需先发版才对子代理生效。
+- 本地开发时把 settings 指向本仓库的扩展入口文件（父子跑同一份工作树）；若写 `npm:@yansongda/pi-provider-degrade`，子会话加载的是 npm 上的**已发布副本**，开发期会出现父子版本漂移，改完代码需先发版才对子代理生效。
 - 该键只给子会话**追加**加载，**不关闭** ambient 扩展发现；`subagents.defaultExtensions` 一旦存在就会关闭，别用。
 - 离线时注意：`npm:` 形式首次安装需要联网，`PI_OFFLINE=1` 会**静默跳过**该源（子会话拿不到扩展却报模型解析失败），调试时优先用路径形式。
 - 备选：agent frontmatter 的 `subagentOnlyExtensions:`（追加）或 `extensions:`（**出现即关闭**该子会话的 ambient 扩展发现，包括 `[]`）；`async: true` 的后台子代理默认加载 ambient 扩展，通常无需配置。

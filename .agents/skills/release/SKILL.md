@@ -160,7 +160,7 @@ git diff "$BASE"..HEAD -- examples/ README.md README.zh-CN.md package.json    # 
 | `src/constants.ts` | 用户可见文案、默认 pattern、错误前缀 | 功能 / 变更 |
 | `src/config.ts` | 配置字段、文件路径、校验规则、默认值（**BREAKING 高发区**） | 变更 |
 | `src/command.ts` | `/provider-degrade` 子命令与参数 | 功能 / 变更 |
-| `extensions/provider-degrade.ts` | 虚拟模型注册、事件钩子、命令与渲染器装配 | 功能 |
+| `extensions/provider-degrade/index.ts` | 虚拟模型注册、事件钩子、命令与渲染器装配 | 功能 |
 | `src/route-policy.ts`、`src/router.ts` | 路由决策、档位推进、恢复判定、上限钳制 | 功能 / 修复 |
 | `src/state.ts`、`src/degrade.ts` | 状态读写/合并/清理、降级判定与时间解析 | 修复 / 工程 |
 | `src/ui.ts`、`src/transcript.ts` | notify / 页脚 / 转录条目等面向用户的呈现 | 功能 / 变更 |
@@ -237,7 +237,7 @@ bun run test:node               # Node ≥ 22.19 直跑 TS（CI 用 Node 24 守�
 bun run pack                    # bun pm pack --dry-run：检查 files 白名单
 ```
 
-`bun run pack` 的产物清单必须与 `package.json` 的 `files` 一致：应包含 `extensions/provider-degrade.ts`（`pi.extensions` 入口）、`src/`、`examples/`、`README.md`（+ `README.zh-CN.md`）、CHANGELOG、LICENSE；不应包含 `tests/`、`docs/`。
+`bun run pack` 的产物清单必须与 `package.json` 的 `files` 一致：应包含 `extensions/provider-degrade/index.ts`（`pi.extensions` 入口）、`src/`、`examples/`、`README.md`（+ `README.zh-CN.md`）、CHANGELOG、LICENSE；不应包含 `tests/`、`docs/`。
 
 **任何一道失败都不许继续**，修好后从 Step 3 重跑。
 
@@ -339,7 +339,7 @@ npm view @yansongda/pi-provider-degrade@X.Y.Z --json | grep -A5 attestations   #
 ```bash
 cd /tmp && npm pack @yansongda/pi-provider-degrade@X.Y.Z
 tar -tzf yansongda-pi-provider-degrade-X.Y.Z.tgz | sort | head -40
-# 必须含 package/extensions/provider-degrade.ts、package/src/*；不应含 tests/、docs/
+# 必须含 package/extensions/provider-degrade/index.ts、package/src/*；不应含 tests/、docs/
 ```
 
 ### Step 10：用 Step 2 的 diff 清单生成 Release notes 并创建 GitHub Release

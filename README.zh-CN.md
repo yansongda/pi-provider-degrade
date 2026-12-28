@@ -23,7 +23,7 @@
 pi install npm:@yansongda/pi-provider-degrade
 
 # 本地路径（开发用，改动无需重新安装）
-pi install /Users/yansongda/000-Coding/pi-provider-degrade
+pi install /path/to/pi-provider-degrade
 pi list
 ```
 
@@ -69,7 +69,7 @@ pi list
 
 ## 与 pi-subagents 配合
 
-虚拟模型是本扩展在加载时注册的。前台子代理**继承父会话扩展注册的 provider，但不继承 `pi.registerVirtualModel()` 注册的虚拟模型**，因此子代理一旦继承到虚拟模型（例如默认模型 `yansongda/s-main`），会因模型解析失败而无法启动。启动失败的报错会直接点明原因（`It inherits the providers they registered, but not virtual models registered with pi.registerVirtualModel().`）。让子会话额外加载本扩展即可：
+虚拟模型是本扩展在加载时注册的。前台子代理**继承父会话扩展注册的 provider，但不继承 `pi.registerVirtualModel()` 注册的虚拟模型**，因此子代理一旦继承到虚拟模型（例如默认模型 `yansongda/<id>`），会因模型解析失败而无法启动。启动失败的报错会直接点明原因（`It inherits the providers they registered, but not virtual models registered with pi.registerVirtualModel().`）。让子会话额外加载本扩展即可：
 
 ```json
 {
@@ -81,7 +81,7 @@ pi list
 
 写入 `~/.pi/agent/settings.json`（或 `$PI_CODING_AGENT_DIR/settings.json`）。值按 Pi 的包源解析：`npm:@yansongda/pi-provider-degrade` 会在首次子代理启动时自动从 npm 安装到 `<agentDir>/tmp/extensions/npm/<hash>/` 并复用，**不用记路径**；也可以写扩展文件路径（绝对路径，支持 `~/`）。
 
-- **本地开发请用路径**：`npm:` 形式加载的是 npm 上的**已发布副本**，与 `pi install <本地路径>` 的工作树不是同一份，会出现父子版本漂移；此时写仓库内 `extensions/provider-degrade.ts` 的绝对路径。
+- **本地开发请用路径**：`npm:` 形式加载的是 npm 上的**已发布副本**，与 `pi install <本地路径>` 的工作树不是同一份，会出现父子版本漂移；此时写仓库内 `extensions/provider-degrade/index.ts` 的绝对路径。
 - `npm:` 形式首次安装需要联网；`PI_OFFLINE=1` 会**静默跳过**该源（子会话拿不到扩展），此时请改用路径。
 - `subagents.defaultSubagentOnlyExtensions` 只给子会话**追加**加载，**不改变** ambient 扩展发现；不要改用 `subagents.defaultExtensions` —— 它一旦存在（哪怕值是 `[]`）就会关闭子会话的 ambient 扩展发现。
 - 只想影响某个 agent：在其 frontmatter 写 `subagentOnlyExtensions:`（追加、保留 ambient）或 `extensions:`（**只要出现，包括 `[]`，就关闭该子会话的 ambient 扩展发现**）。
@@ -155,20 +155,20 @@ bun run test:node # 等价 node --test "tests/**/*.test.ts"
 ```
 
 ```
-extensions/provider-degrade.ts      装配层（注册虚拟模型 / 事件 / 命令 / 渲染器 + ctx→端口适配）
-src/constants.ts                  机器常量 + 用户文案模板（叶子模块，零依赖）
-src/model-ref.ts                  provider/id 解析
-src/degrade.ts                    降级判定与时间解析（纯函数）
-src/state.ts                      状态文件读写（原子写 / 单调合并 / 清理）
-src/config.ts                     配置加载与校验
-src/route-policy.ts               路由决策（纯函数）
-src/router.ts                     降级状态机与决策（端口注入，可单测）
-src/transcript.ts                 转录条目契约与会话遍历（纯函数）
-src/command.ts                    /provider-degrade 参数解析（纯函数）
-src/ui.ts                         用户文案组装（notify / 页脚 / 转录条目 / 命令输出）
-examples/                         可直接复制的配置示例 + 字段说明
-tests/                            node:test 单测（含 stub pi 的装配集成测试）
-docs/                             当前状态架构文档（`docs/architecture.md`）
+extensions/provider-degrade/index.ts      装配层（注册虚拟模型 / 事件 / 命令 / 渲染器 + ctx→端口适配）
+src/constants.ts                      机器常量 + 用户文案模板（叶子模块，零依赖）
+src/model-ref.ts                      provider/id 解析
+src/degrade.ts                        降级判定与时间解析（纯函数）
+src/state.ts                          状态文件读写（原子写 / 单调合并 / 清理）
+src/config.ts                         配置加载与校验
+src/route-policy.ts                   路由决策（纯函数）
+src/router.ts                         降级状态机与决策（端口注入，可单测）
+src/transcript.ts                     转录条目契约与会话遍历（纯函数）
+src/command.ts                        /provider-degrade 参数解析（纯函数）
+src/ui.ts                             用户文案组装（notify / 页脚 / 转录条目 / 命令输出）
+examples/                             可直接复制的配置示例 + 字段说明
+tests/                                node:test 单测（含 stub pi 的装配集成测试）
+docs/                                 当前状态架构文档（`docs/architecture.md`）
 ```
 
 ## License

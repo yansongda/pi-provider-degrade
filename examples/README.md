@@ -12,7 +12,7 @@ cp examples/provider-degrade.json ~/.pi/agent/provider-degrade.json
 # 3. 让配置生效：/reload 或新开一个 session
 ```
 
-> 这份示例不会被 Pi 自动加载：Pi 只加载本包的 `extensions/provider-degrade.ts`，
+> 这份示例不会被 Pi 自动加载：Pi 只加载本包的 `extensions/provider-degrade/index.ts`，
 > 配置必须位于 `<agentDir>/provider-degrade.json`；状态文件位置可用配置里的 `stateFile` 覆盖（见下）。
 
 ## 字段速查
