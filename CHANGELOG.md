@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.0 - 2026-12-28
+
+扩展入口迁到 `extensions/provider-degrade/index.ts`，Pi `[Extensions]` 列表里的显示名不再带 `.ts` 后缀；同步清理文档中的作者本机路径与模型 id 示例。
+
+### 变更
+
+- BREAKING: 扩展入口 `extensions/provider-degrade.ts` → `extensions/provider-degrade/index.ts`，`package.json` 的 `pi.extensions` 同步更新；直接引用入口文件路径的配置（如本地开发写进 `subagentOnlyExtensions` 的绝对路径）需改为新路径，写包名 `npm:@yansongda/pi-provider-degrade` 的配置不受影响（`package.json`、`extensions/provider-degrade/index.ts`）
+- Pi 启动时 `[Extensions]` 列表按入口在包内的相对路径推导显示名（文件名为 `index.ts` 时折叠为目录名）：入口改名后显示由 `@yansongda/pi-provider-degrade:provider-degrade.ts` 变为 `@yansongda/pi-provider-degrade:provider-degrade`（`package.json`、`extensions/provider-degrade/index.ts`）
+
+### 工程
+
+- 入口文件相对导入 `../src/*` → `../../src/*`（无逻辑变化）；`tests/entry.test.ts` 同步动态 import 路径（`extensions/provider-degrade/index.ts`、`tests/entry.test.ts`）
+- 文档同步：`README.md` / `README.zh-CN.md`（入口路径、安装示例改通用占位路径、模型 id 示例改 `yansongda/<id>`）、`AGENTS.md`（入口路径 + 去掉机器相关描述）、`docs/architecture.md`、`examples/README.md`、`.agents/skills/release/SKILL.md`
+
 ## 0.5.0 - 2026-12-23
 
 链路项不可用也会降级：当前档位模型不存在或未配置凭证时逐档推进并逐档提示；转录条目契约收紧为按事件种类判别，notify 与条目由同一份数据渲染。
